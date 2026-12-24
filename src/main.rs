@@ -9,6 +9,7 @@ mod archive;
 mod clean;
 mod config;
 mod copy;
+mod extras;
 mod fs;
 mod history;
 mod i18n;

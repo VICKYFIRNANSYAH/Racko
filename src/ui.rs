@@ -8,7 +8,7 @@ use crate::fs::{self, SortBy};
 use crate::i18n::{Lang, T};
 use crate::icons::{self, Icon};
 use crate::media::{self, Content};
-use crate::{ops, theme};
+use crate::{extras, ops, theme};
 use eframe::egui::{self, pos2, vec2, Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
 use std::path::PathBuf;
 
@@ -35,10 +35,10 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
             tools(app, ui);
         } else if app.map.is_some() {
             map(app, ui);
-        } else if app.config.grid {
-            grid(app, ui);
+        } else if app.split.is_some() {
+            panes(app, ui);
         } else {
-            list(app, ui);
+            folder(app, ui);
         }
     });
     let ctx = ui.ctx().clone();
@@ -46,6 +46,42 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     dialog(app, &ctx);
     settings(app, &ctx);
     resize_edges(&ctx);
+}
+
+fn folder(app: &mut App, ui: &mut Ui) {
+    if app.config.grid {
+        grid(app, ui);
+    } else {
+        list(app, ui);
+    }
+}
+
+/// Two tabs side by side, in tab order. A press in the other pane makes it the active one, so
+/// everything that works on "the tab" works on the pane last touched.
+fn panes(app: &mut App, ui: &mut Ui) {
+    let Some(other) = app.split else { return };
+    let rect = ui.available_rect_before_wrap();
+    let middle = rect.center().x;
+    let halves = [rect.with_max_x(middle - 5.0), rect.with_min_x(middle + 5.0)];
+    let mut shown = [app.active, other];
+    shown.sort_unstable();
+    let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+    if pressed.is_some_and(|at| halves.iter().zip(shown).any(|(h, tab)| tab == other && h.contains(at))) {
+        app.split = Some(app.active);
+        app.active = other;
+    }
+    let active = app.active;
+    for (half, tab) in halves.into_iter().zip(shown) {
+        app.active = tab;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(half).id_salt(("pane", tab)), |ui| {
+            ui.set_clip_rect(half.intersect(ui.clip_rect()));
+            let color = if tab == active { app.palette.accent } else { app.palette.dim };
+            ui.add(egui::Label::new(RichText::new(app.tab().path.display().to_string()).size(12.0).color(color)).truncate());
+            folder(app, ui);
+        });
+        app.active = active;
+    }
+    ui.painter().vline(middle, rect.y_range(), Stroke::new(1.0, app.palette.line));
 }
 
 /// While files are dragged, `rect` takes them into `folder`.
@@ -104,22 +140,32 @@ fn title_bar(app: &mut App, ui: &mut Ui) {
             let radius = CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
             ui.painter().rect_filled(r, radius, if on { p.bg } else { p.hover });
         }
-        icons::paint(ui.painter(), Icon::Folder, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(15.0, 15.0)), p.text);
+        let pinned = i < app.config.pinned;
+        let mark = if pinned { Icon::Pin } else { Icon::Folder };
+        icons::paint(ui.painter(), mark, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(15.0, 15.0)), p.text);
         let label = Rect::from_min_max(pos2(r.left() + 29.0, r.top()), pos2(r.right() - 24.0, r.bottom()));
         text(ui, label, pos2(label.left(), r.center().y), Align2::LEFT_CENTER, &app.tabs[i].title(), 13.0, if on { p.text } else { p.dim });
         let cross = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(16.0, 16.0));
-        let close = ui.interact(cross, ui.scope_id().with(("tab-close", i)), Sense::click());
-        if close.hovered() {
-            ui.painter().rect_filled(cross, CornerRadius::same(4), p.select);
+        let close = (!pinned).then(|| ui.interact(cross, ui.scope_id().with(("tab-close", i)), Sense::click()));
+        if let Some(close) = &close {
+            if close.hovered() {
+                ui.painter().rect_filled(cross, CornerRadius::same(4), p.select);
+            }
+            icons::paint(ui.painter(), Icon::Close, cross.shrink(3.0), p.dim);
         }
-        icons::paint(ui.painter(), Icon::Close, cross.shrink(3.0), p.dim);
         let folder = app.tabs[i].path.clone();
         drop_target(app, ui, r, &folder);
-        if close.clicked() || resp.middle_clicked() {
+        if close.is_some_and(|c| c.clicked()) || resp.middle_clicked() {
             app.acts.push(Act::CloseTab(i));
         } else if resp.clicked() {
             app.acts.push(Act::SwitchTab(i));
         }
+        resp.context_menu(|ui| {
+            menu_item(app, ui, if pinned { T::Unpin } else { T::Pin }, Act::TogglePin(i));
+            if !pinned {
+                menu_item(app, ui, T::CloseTab, Act::CloseTab(i));
+            }
+        });
         x += width;
     }
     let plus = Rect::from_min_size(pos2(x + 4.0, bar.top() + 7.0), vec2(30.0, 28.0));
@@ -211,6 +257,9 @@ fn toolbar(app: &mut App, ui: &mut Ui) {
             }
             if icon_button(ui, app, Icon::NewFolder, !app.tools_open, app.text(T::NewFolder)) {
                 app.acts.push(Act::NewFolder);
+            }
+            if icon_button(ui, app, Icon::Split, !app.tools_open, app.text(T::Split)) {
+                app.acts.push(Act::ToggleSplit);
             }
             if icon_button(ui, app, Icon::Preview, !app.tools_open, app.text(T::Preview)) {
                 app.config.preview = !app.config.preview;
@@ -325,29 +374,74 @@ fn side_row(app: &App, ui: &mut Ui, icon: Icon, label: &str, path: &PathBuf) -> 
 fn sidebar(app: &mut App, ui: &mut Ui) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        let mut rows: Vec<(Option<T>, Icon, String, PathBuf)> = app.places.iter().map(|(t, i, p)| (None, *i, app.text(*t).to_string(), p.clone())).collect();
-        if let Some(first) = rows.first_mut() {
-            first.0 = Some(T::Favorites);
-        }
-        let start = rows.len();
-        rows.extend(app.drives.iter().map(|d| (None, Icon::Drive, d.label.clone(), d.mount.clone())));
-        if let Some(row) = rows.get_mut(start) {
-            row.0 = Some(T::Locations);
-        }
-        for (heading, icon, label, path) in rows {
-            if let Some(h) = heading {
-                ui.add_space(8.0);
-                ui.label(RichText::new(app.text(h)).size(11.5).strong().color(app.palette.dim));
-            }
+        let heading = |app: &App, ui: &mut Ui, h: T| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(app.text(h)).size(11.5).strong().color(app.palette.dim));
+        };
+        heading(app, ui, T::Favorites);
+        let places: Vec<(Icon, String, PathBuf)> = app.places.iter().map(|(t, i, p)| (*i, app.text(*t).to_string(), p.clone())).collect();
+        for (icon, label, path) in places {
             let resp = side_row(app, ui, icon, &label, &path);
-            drop_target(app, ui, resp.rect, &path);
-            if resp.middle_clicked() {
-                app.acts.push(Act::NewTab(path));
-            } else if resp.clicked() {
-                app.acts.push(Act::Go(path));
-            }
+            side_input(app, ui, resp, path);
+        }
+        for path in app.config.favorites.clone() {
+            let resp = side_row(app, ui, Icon::Star, &folder_name(&path), &path);
+            resp.context_menu(|ui| menu_item(app, ui, T::RemoveFavorite, Act::Unfavorite(path.clone())));
+            side_input(app, ui, resp, path);
+        }
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(7), app.palette.hover);
+        }
+        icons::paint(ui.painter(), Icon::Bin, Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(15.0, 15.0)), app.palette.accent);
+        text(ui, rect, pos2(rect.left() + 32.0, rect.center().y), Align2::LEFT_CENTER, app.text(T::Bin), 13.5, app.palette.text);
+        if resp.clicked() {
+            app.acts.push(Act::OpenBin);
+        }
+        if !app.drives.is_empty() {
+            heading(app, ui, T::Locations);
+        }
+        let drives: Vec<(String, PathBuf)> = app.drives.iter().map(|d| (d.label.clone(), d.mount.clone())).collect();
+        for (label, mount) in drives {
+            tree(app, ui, Icon::Drive, &label, mount, 0);
         }
     });
+}
+
+fn side_input(app: &mut App, ui: &Ui, resp: Response, path: PathBuf) {
+    drop_target(app, ui, resp.rect, &path);
+    if resp.middle_clicked() {
+        app.acts.push(Act::NewTab(path));
+    } else if resp.clicked() {
+        app.acts.push(Act::Go(path));
+    }
+}
+
+/// A row of the folder tree and, when it is open, the folders inside it.
+fn tree(app: &mut App, ui: &mut Ui, icon: Icon, label: &str, path: PathBuf, depth: usize) {
+    let p = app.palette;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let here = !app.tools_open && app.tab().path == path;
+    if here || resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(7), if here { p.select } else { p.hover });
+    }
+    let left = rect.left() + depth.min(8) as f32 * 12.0;
+    let arrow = Rect::from_center_size(pos2(left + 8.0, rect.center().y), vec2(16.0, ROW));
+    let toggle = ui.interact(arrow, ui.scope_id().with(("twist", &path)), Sense::click());
+    let open = app.tree.contains_key(&path);
+    icons::paint(ui.painter(), if open { Icon::ChevronDown } else { Icon::Chevron }, Rect::from_center_size(arrow.center(), vec2(10.0, 10.0)), p.dim);
+    icons::paint(ui.painter(), icon, Rect::from_center_size(pos2(left + 24.0, rect.center().y), vec2(14.0, 14.0)), p.accent);
+    text(ui, rect, pos2(left + 37.0, rect.center().y), Align2::LEFT_CENTER, label, 13.0, p.text);
+    if toggle.clicked() {
+        app.acts.push(Act::Expand(path.clone()));
+    } else {
+        side_input(app, ui, resp, path.clone());
+    }
+    if let Some(Some(inside)) = app.tree.get(&path) {
+        for child in inside.clone() {
+            tree(app, ui, Icon::Folder, &folder_name(&child), child, depth + 1);
+        }
+    }
 }
 
 /// Where the columns start: name, size, type, modified. A narrow list drops the type column.
@@ -451,7 +545,8 @@ fn grid(app: &mut App, ui: &mut Ui) {
     let n = app.tab().view.len();
     let scroll_to = app.tab_mut().scroll_to.take();
     let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt(("grid", app.active));
-    if let Some(offset) = scroll_to.and_then(|row| scroll_for(ui, "grid-offset", (row / per_row) as f32 * CELL.y, CELL.y)) {
+    let key = format!("grid-offset-{}", app.active);
+    if let Some(offset) = scroll_to.and_then(|row| scroll_for(ui, &key, (row / per_row) as f32 * CELL.y, CELL.y)) {
         area = area.vertical_scroll_offset(offset);
     }
     let out = area.show_rows(ui, CELL.y, n.div_ceil(per_row), |ui, lines| {
@@ -492,7 +587,7 @@ fn grid(app: &mut App, ui: &mut Ui) {
         }
         blank_space(app, ui);
     });
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("grid-offset"), out.state.clamped_offset().y));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(&key), out.state.clamped_offset().y));
 }
 
 fn preview(app: &mut App, ui: &mut Ui) {
@@ -591,7 +686,8 @@ fn list(app: &mut App, ui: &mut Ui) {
     let n = app.tab().view.len();
     let scroll_to = app.tab_mut().scroll_to.take();
     let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt(("list", app.active));
-    if let Some(offset) = scroll_to.and_then(|row| scroll_for(ui, "offset", row as f32 * ROW, ROW)) {
+    let key = format!("offset-{}", app.active);
+    if let Some(offset) = scroll_to.and_then(|row| scroll_for(ui, &key, row as f32 * ROW, ROW)) {
         area = area.vertical_scroll_offset(offset);
     }
     // only the rows on screen are built, so a folder of any size draws as fast as a small one
@@ -628,8 +724,17 @@ fn list(app: &mut App, ui: &mut Ui) {
             } else {
                 text(ui, name_room, pos2(name_x + 34.0, y), Align2::LEFT_CENTER, &e.name, 13.5, color);
             }
-            if !e.dir {
-                text(ui, rect, pos2(kind_x - 10.0, y), Align2::RIGHT_CENTER, &fs::size(e.size, decimal), 12.5, p.dim);
+            if e.cloud != 0 {
+                let mark = Rect::from_center_size(pos2(size_x - 14.0, y), vec2(14.0, 14.0));
+                if e.cloud == 1 {
+                    icons::paint(ui.painter(), Icon::Cloud, mark, p.accent);
+                } else {
+                    ui.painter().circle_filled(mark.center(), 4.0, p.accent);
+                }
+            }
+            let bytes = if e.dir { app.sizes.get(&t.path.join(&e.name)).copied() } else { Some(e.size) };
+            if let Some(bytes) = bytes {
+                text(ui, rect, pos2(kind_x - 10.0, y), Align2::RIGHT_CENTER, &fs::size(bytes, decimal), 12.5, p.dim);
             }
             if modified_x - kind_x > 1.0 {
                 let kind = if e.dir { app.text(T::Folder).to_string() } else if e.ext().is_empty() { app.text(T::File).to_string() } else { e.ext().to_uppercase() };
@@ -641,7 +746,7 @@ fn list(app: &mut App, ui: &mut Ui) {
         }
         blank_space(app, ui);
     });
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("offset"), out.state.clamped_offset().y));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(&key), out.state.clamped_offset().y));
 }
 
 fn menu_item(app: &mut App, ui: &mut Ui, label: T, act: Act) {
@@ -655,7 +760,8 @@ fn row_menu(app: &mut App, ui: &mut Ui, row: usize, dir: Option<PathBuf>) {
     ui.set_min_width(190.0);
     menu_item(app, ui, T::Open, Act::Activate(row));
     if let Some(d) = dir {
-        menu_item(app, ui, T::OpenTab, Act::NewTab(d));
+        menu_item(app, ui, T::OpenTab, Act::NewTab(d.clone()));
+        menu_item(app, ui, T::AddFavorite, Act::Favorite(d));
     }
     ui.separator();
     let path = app.tab().path.join(&app.tab().entries[app.tab().view[row]].name);
@@ -680,6 +786,8 @@ fn background_menu(app: &mut App, ui: &mut Ui) {
         menu_item(app, ui, T::Undo, Act::Undo);
     }
     menu_item(app, ui, T::SelectAll, Act::SelectAll);
+    menu_item(app, ui, T::FolderSizes, Act::FolderSizes);
+    menu_item(app, ui, T::AddFavorite, Act::Favorite(app.tab().path.clone()));
     menu_item(app, ui, T::Refresh, Act::Refresh);
 }
 
@@ -882,6 +990,14 @@ fn settings(app: &mut App, ctx: &egui::Context) {
         let label = app.text(T::ShowHidden);
         if ui.checkbox(&mut app.config.hidden, label).changed() {
             app.acts.push(Act::Resort);
+        }
+        let label = app.text(T::StartAtLogin);
+        let mut on = app.at_login;
+        if ui.checkbox(&mut on, label).changed() {
+            match extras::set_start_at_login(on) {
+                Ok(()) => app.at_login = on,
+                Err(e) => app.message = Some(e.to_string()),
+            }
         }
         ui.separator();
         ui.label(RichText::new(format!("Racko {} · {}", env!("CARGO_PKG_VERSION"), app.text(T::About))).size(12.0).color(app.palette.dim));

@@ -13,13 +13,14 @@ pub enum Lang {
     Fr,
     De,
     Pt,
+    Pl,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 7] = [Lang::En, Lang::Id, Lang::Ms, Lang::Es, Lang::Fr, Lang::De, Lang::Pt];
+    pub const ALL: [Lang; 8] = [Lang::En, Lang::Id, Lang::Ms, Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::Pl];
 
     pub fn code(self) -> &'static str {
-        ["en", "id", "ms", "es", "fr", "de", "pt"][self as usize]
+        ["en", "id", "ms", "es", "fr", "de", "pt", "pl"][self as usize]
     }
 
     pub fn from_code(code: &str) -> Option<Lang> {
@@ -27,7 +28,7 @@ impl Lang {
     }
 
     pub fn name(self) -> &'static str {
-        ["English", "Bahasa Indonesia", "Bahasa Melayu", "Español", "Français", "Deutsch", "Português"][self as usize]
+        ["English", "Bahasa Indonesia", "Bahasa Melayu", "Español", "Français", "Deutsch", "Português", "Polski"][self as usize]
     }
 
     pub fn decimal(self) -> char {
@@ -45,82 +46,91 @@ macro_rules! texts {
 
         impl T {
             pub fn get(self, lang: Lang) -> &'static str {
-                let row: [&'static str; 7] = match self { $(T::$key => [$($text),+]),+ };
+                let row: [&'static str; 8] = match self { $(T::$key => [$($text),+]),+ };
                 row[lang as usize]
             }
         }
     };
 }
 
-// order: en, id, ms, es, fr, de, pt
+// order: en, id, ms, es, fr, de, pt, pl
 texts! {
-    Back: ["Back", "Kembali", "Kembali", "Atrás", "Précédent", "Zurück", "Voltar"],
-    Forward: ["Forward", "Maju", "Maju", "Adelante", "Suivant", "Vorwärts", "Avançar"],
-    Up: ["Up", "Naik", "Naik", "Subir", "Dossier parent", "Nach oben", "Acima"],
-    Refresh: ["Refresh", "Muat ulang", "Muat semula", "Actualizar", "Actualiser", "Aktualisieren", "Atualizar"],
-    NewTab: ["New tab", "Tab baru", "Tab baharu", "Nueva pestaña", "Nouvel onglet", "Neuer Tab", "Nova guia"],
-    NewFolder: ["New folder", "Folder baru", "Folder baharu", "Nueva carpeta", "Nouveau dossier", "Neuer Ordner", "Nova pasta"],
-    Search: ["Search this folder", "Cari di folder ini", "Cari dalam folder ini", "Buscar en esta carpeta", "Rechercher dans ce dossier", "Diesen Ordner durchsuchen", "Pesquisar nesta pasta"],
-    Tools: ["Tools", "Alat", "Alatan", "Herramientas", "Outils", "Werkzeuge", "Ferramentas"],
-    Settings: ["Settings", "Pengaturan", "Tetapan", "Ajustes", "Paramètres", "Einstellungen", "Configurações"],
-    Favorites: ["Favorites", "Favorit", "Kegemaran", "Favoritos", "Favoris", "Favoriten", "Favoritos"],
-    Locations: ["Locations", "Lokasi", "Lokasi", "Ubicaciones", "Emplacements", "Orte", "Locais"],
-    Home: ["Home", "Beranda", "Laman utama", "Inicio", "Accueil", "Start", "Início"],
-    Desktop: ["Desktop", "Desktop", "Desktop", "Escritorio", "Bureau", "Schreibtisch", "Área de trabalho"],
-    Downloads: ["Downloads", "Unduhan", "Muat turun", "Descargas", "Téléchargements", "Downloads", "Downloads"],
-    Documents: ["Documents", "Dokumen", "Dokumen", "Documentos", "Documents", "Dokumente", "Documentos"],
-    Pictures: ["Pictures", "Gambar", "Gambar", "Imágenes", "Images", "Bilder", "Imagens"],
-    Music: ["Music", "Musik", "Muzik", "Música", "Musique", "Musik", "Músicas"],
-    Videos: ["Videos", "Video", "Video", "Vídeos", "Vidéos", "Videos", "Vídeos"],
-    Name: ["Name", "Nama", "Nama", "Nombre", "Nom", "Name", "Nome"],
-    Size: ["Size", "Ukuran", "Saiz", "Tamaño", "Taille", "Größe", "Tamanho"],
-    Type: ["Type", "Jenis", "Jenis", "Tipo", "Type", "Typ", "Tipo"],
-    Modified: ["Modified", "Diubah", "Diubah", "Modificado", "Modifié le", "Geändert", "Modificado"],
-    Folder: ["Folder", "Folder", "Folder", "Carpeta", "Dossier", "Ordner", "Pasta"],
-    File: ["File", "File", "Fail", "Archivo", "Fichier", "Datei", "Arquivo"],
-    Open: ["Open", "Buka", "Buka", "Abrir", "Ouvrir", "Öffnen", "Abrir"],
-    OpenTab: ["Open in new tab", "Buka di tab baru", "Buka di tab baharu", "Abrir en pestaña nueva", "Ouvrir dans un nouvel onglet", "In neuem Tab öffnen", "Abrir em nova guia"],
-    Cut: ["Cut", "Potong", "Potong", "Cortar", "Couper", "Ausschneiden", "Recortar"],
-    Copy: ["Copy", "Salin", "Salin", "Copiar", "Copier", "Kopieren", "Copiar"],
-    Paste: ["Paste", "Tempel", "Tampal", "Pegar", "Coller", "Einfügen", "Colar"],
-    Rename: ["Rename", "Ganti nama", "Namakan semula", "Cambiar nombre", "Renommer", "Umbenennen", "Renomear"],
-    Delete: ["Move to Recycle Bin", "Pindahkan ke Recycle Bin", "Alih ke Tong Kitar Semula", "Mover a la papelera", "Mettre à la corbeille", "In den Papierkorb", "Mover para a lixeira"],
-    CopyPath: ["Copy path", "Salin path", "Salin laluan", "Copiar ruta", "Copier le chemin", "Pfad kopieren", "Copiar caminho"],
-    SelectAll: ["Select all", "Pilih semua", "Pilih semua", "Seleccionar todo", "Tout sélectionner", "Alles auswählen", "Selecionar tudo"],
-    Cancel: ["Cancel", "Batal", "Batal", "Cancelar", "Annuler", "Abbrechen", "Cancelar"],
-    Ok: ["OK", "OK", "OK", "Aceptar", "OK", "OK", "OK"],
-    Close: ["Close", "Tutup", "Tutup", "Cerrar", "Fermer", "Schließen", "Fechar"],
-    Items: ["items", "item", "item", "elementos", "éléments", "Elemente", "itens"],
-    Selected: ["selected", "dipilih", "dipilih", "seleccionados", "sélectionnés", "ausgewählt", "selecionados"],
-    Free: ["free", "kosong", "kosong", "libres", "libres", "frei", "livres"],
-    Empty: ["This folder is empty.", "Folder ini kosong.", "Folder ini kosong.", "Esta carpeta está vacía.", "Ce dossier est vide.", "Dieser Ordner ist leer.", "Esta pasta está vazia."],
-    Loading: ["Loading…", "Memuat…", "Memuatkan…", "Cargando…", "Chargement…", "Wird geladen…", "Carregando…"],
-    Working: ["Working…", "Memproses…", "Memproses…", "Procesando…", "Traitement…", "Wird ausgeführt…", "Processando…"],
-    BadName: ["That name can't be used.", "Nama itu tidak bisa dipakai.", "Nama itu tidak boleh digunakan.", "Ese nombre no se puede usar.", "Ce nom ne peut pas être utilisé.", "Dieser Name ist nicht möglich.", "Esse nome não pode ser usado."],
-    NameTaken: ["That name already exists.", "Nama itu sudah ada.", "Nama itu sudah wujud.", "Ese nombre ya existe.", "Ce nom existe déjà.", "Dieser Name ist bereits vergeben.", "Esse nome já existe."],
-    Theme: ["Theme", "Tema", "Tema", "Tema", "Thème", "Design", "Tema"],
-    System: ["System", "Sistem", "Sistem", "Sistema", "Système", "System", "Sistema"],
-    Light: ["Light", "Terang", "Cerah", "Claro", "Clair", "Hell", "Claro"],
-    Dark: ["Dark", "Gelap", "Gelap", "Oscuro", "Sombre", "Dunkel", "Escuro"],
-    Transparency: ["Transparency", "Transparansi", "Ketelusan", "Transparencia", "Transparence", "Transparenz", "Transparência"],
-    Language: ["Language", "Bahasa", "Bahasa", "Idioma", "Langue", "Sprache", "Idioma"],
-    ShowHidden: ["Show hidden files", "Tampilkan file tersembunyi", "Tunjukkan fail tersembunyi", "Mostrar archivos ocultos", "Afficher les fichiers cachés", "Versteckte Dateien anzeigen", "Mostrar arquivos ocultos"],
-    About: ["© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · no warranty", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · tanpa jaminan", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · tanpa waranti", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · sin garantía", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · sans garantie", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · ohne Gewährleistung", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · sem garantia"],
-    Undo: ["Undo", "Batalkan (undo)", "Buat asal", "Deshacer", "Annuler l’action", "Rückgängig", "Desfazer"],
-    Pause: ["Pause", "Jeda", "Jeda", "Pausar", "Pause", "Anhalten", "Pausar"],
-    Resume: ["Resume", "Lanjutkan", "Sambung", "Reanudar", "Reprendre", "Fortsetzen", "Retomar"],
-    Preview: ["Preview (Alt+P)", "Pratinjau (Alt+P)", "Pratonton (Alt+P)", "Vista previa (Alt+P)", "Aperçu (Alt+P)", "Vorschau (Alt+P)", "Visualização (Alt+P)"],
-    Details: ["Details", "Detail", "Butiran", "Detalles", "Détails", "Details", "Detalhes"],
-    Thumbnails: ["Thumbnails", "Gambar mini", "Lakaran kecil", "Miniaturas", "Miniatures", "Miniaturansichten", "Miniaturas"],
-    PickFile: ["Select a file to see it here.", "Pilih file untuk melihatnya di sini.", "Pilih fail untuk melihatnya di sini.", "Selecciona un archivo para verlo aquí.", "Sélectionnez un fichier pour le voir ici.", "Datei auswählen, um sie hier zu sehen.", "Selecione um arquivo para vê-lo aqui."],
-    SearchTip: ["Enter: subfolders · Ctrl+Enter: all drives · *.pdf;*.jpg", "Enter: subfolder · Ctrl+Enter: semua drive · *.pdf;*.jpg", "Enter: subfolder · Ctrl+Enter: semua pemacu · *.pdf;*.jpg", "Enter: subcarpetas · Ctrl+Enter: todas las unidades · *.pdf;*.jpg", "Entrée : sous-dossiers · Ctrl+Entrée : tous les disques · *.pdf;*.jpg", "Enter: Unterordner · Strg+Enter: alle Laufwerke · *.pdf;*.jpg", "Enter: subpastas · Ctrl+Enter: todas as unidades · *.pdf;*.jpg"],
-    Extract: ["Extract", "Ekstrak", "Ekstrak", "Extraer", "Extraire", "Entpacken", "Extrair"],
-    Compress: ["Compress…", "Kompres…", "Mampatkan…", "Comprimir…", "Compresser…", "Komprimieren…", "Compactar…"],
-    Password: ["Archive password", "Kata sandi arsip", "Kata laluan arkib", "Contraseña del archivo", "Mot de passe de l’archive", "Archiv-Kennwort", "Senha do arquivo"],
-    ArchiveReadOnly: ["Archives can't be changed: extract first.", "Arsip tidak bisa diubah: ekstrak dulu.", "Arkib tidak boleh diubah: ekstrak dahulu.", "Los archivos comprimidos no se pueden cambiar: extrae primero.", "Les archives ne sont pas modifiables : extrayez d’abord.", "Archive sind nicht änderbar: zuerst entpacken.", "Arquivos compactados não podem ser alterados: extraia primeiro."],
-    DiskMap: ["Disk map of this folder", "Peta disk folder ini", "Peta cakera folder ini", "Mapa de disco de esta carpeta", "Carte du disque de ce dossier", "Speicherkarte dieses Ordners", "Mapa de disco desta pasta"],
-    Cleaner: ["Developer cleaner", "Pembersih developer", "Pembersih pembangun", "Limpiador para desarrolladores", "Nettoyeur développeur", "Entwickler-Bereinigung", "Limpador para desenvolvedores"],
-    CleanerAbout: ["Finds target, node_modules and __pycache__ folders that can be built again.", "Mencari folder target, node_modules, dan __pycache__ yang bisa dibuat ulang.", "Mencari folder target, node_modules dan __pycache__ yang boleh dibina semula.", "Busca carpetas target, node_modules y __pycache__ que se pueden volver a generar.", "Trouve les dossiers target, node_modules et __pycache__ qui peuvent être recréés.", "Findet target-, node_modules- und __pycache__-Ordner, die neu erzeugt werden können.", "Encontra pastas target, node_modules e __pycache__ que podem ser recriadas."],
-    Scan: ["Scan this folder", "Pindai folder ini", "Imbas folder ini", "Analizar esta carpeta", "Analyser ce dossier", "Diesen Ordner prüfen", "Analisar esta pasta"],
-    NothingFound: ["Nothing to clean here.", "Tidak ada yang perlu dibersihkan.", "Tiada apa untuk dibersihkan.", "No hay nada que limpiar.", "Rien à nettoyer.", "Nichts zu bereinigen.", "Nada para limpar."],
+    Back: ["Back", "Kembali", "Kembali", "Atrás", "Précédent", "Zurück", "Voltar", "Wstecz"],
+    Forward: ["Forward", "Maju", "Maju", "Adelante", "Suivant", "Vorwärts", "Avançar", "Dalej"],
+    Up: ["Up", "Naik", "Naik", "Subir", "Dossier parent", "Nach oben", "Acima", "W górę"],
+    Refresh: ["Refresh", "Muat ulang", "Muat semula", "Actualizar", "Actualiser", "Aktualisieren", "Atualizar", "Odśwież"],
+    NewTab: ["New tab", "Tab baru", "Tab baharu", "Nueva pestaña", "Nouvel onglet", "Neuer Tab", "Nova guia", "Nowa karta"],
+    NewFolder: ["New folder", "Folder baru", "Folder baharu", "Nueva carpeta", "Nouveau dossier", "Neuer Ordner", "Nova pasta", "Nowy folder"],
+    Search: ["Search this folder", "Cari di folder ini", "Cari dalam folder ini", "Buscar en esta carpeta", "Rechercher dans ce dossier", "Diesen Ordner durchsuchen", "Pesquisar nesta pasta", "Szukaj w tym folderze"],
+    Tools: ["Tools", "Alat", "Alatan", "Herramientas", "Outils", "Werkzeuge", "Ferramentas", "Narzędzia"],
+    Settings: ["Settings", "Pengaturan", "Tetapan", "Ajustes", "Paramètres", "Einstellungen", "Configurações", "Ustawienia"],
+    Favorites: ["Favorites", "Favorit", "Kegemaran", "Favoritos", "Favoris", "Favoriten", "Favoritos", "Ulubione"],
+    Locations: ["Locations", "Lokasi", "Lokasi", "Ubicaciones", "Emplacements", "Orte", "Locais", "Lokalizacje"],
+    Home: ["Home", "Beranda", "Laman utama", "Inicio", "Accueil", "Start", "Início", "Katalog domowy"],
+    Desktop: ["Desktop", "Desktop", "Desktop", "Escritorio", "Bureau", "Schreibtisch", "Área de trabalho", "Pulpit"],
+    Downloads: ["Downloads", "Unduhan", "Muat turun", "Descargas", "Téléchargements", "Downloads", "Downloads", "Pobrane"],
+    Documents: ["Documents", "Dokumen", "Dokumen", "Documentos", "Documents", "Dokumente", "Documentos", "Dokumenty"],
+    Pictures: ["Pictures", "Gambar", "Gambar", "Imágenes", "Images", "Bilder", "Imagens", "Obrazy"],
+    Music: ["Music", "Musik", "Muzik", "Música", "Musique", "Musik", "Músicas", "Muzyka"],
+    Videos: ["Videos", "Video", "Video", "Vídeos", "Vidéos", "Videos", "Vídeos", "Filmy"],
+    Name: ["Name", "Nama", "Nama", "Nombre", "Nom", "Name", "Nome", "Nazwa"],
+    Size: ["Size", "Ukuran", "Saiz", "Tamaño", "Taille", "Größe", "Tamanho", "Rozmiar"],
+    Type: ["Type", "Jenis", "Jenis", "Tipo", "Type", "Typ", "Tipo", "Typ"],
+    Modified: ["Modified", "Diubah", "Diubah", "Modificado", "Modifié le", "Geändert", "Modificado", "Zmodyfikowano"],
+    Folder: ["Folder", "Folder", "Folder", "Carpeta", "Dossier", "Ordner", "Pasta", "Folder"],
+    File: ["File", "File", "Fail", "Archivo", "Fichier", "Datei", "Arquivo", "Plik"],
+    Open: ["Open", "Buka", "Buka", "Abrir", "Ouvrir", "Öffnen", "Abrir", "Otwórz"],
+    OpenTab: ["Open in new tab", "Buka di tab baru", "Buka di tab baharu", "Abrir en pestaña nueva", "Ouvrir dans un nouvel onglet", "In neuem Tab öffnen", "Abrir em nova guia", "Otwórz w nowej karcie"],
+    Cut: ["Cut", "Potong", "Potong", "Cortar", "Couper", "Ausschneiden", "Recortar", "Wytnij"],
+    Copy: ["Copy", "Salin", "Salin", "Copiar", "Copier", "Kopieren", "Copiar", "Kopiuj"],
+    Paste: ["Paste", "Tempel", "Tampal", "Pegar", "Coller", "Einfügen", "Colar", "Wklej"],
+    Rename: ["Rename", "Ganti nama", "Namakan semula", "Cambiar nombre", "Renommer", "Umbenennen", "Renomear", "Zmień nazwę"],
+    Delete: ["Move to Recycle Bin", "Pindahkan ke Recycle Bin", "Alih ke Tong Kitar Semula", "Mover a la papelera", "Mettre à la corbeille", "In den Papierkorb", "Mover para a lixeira", "Przenieś do Kosza"],
+    CopyPath: ["Copy path", "Salin path", "Salin laluan", "Copiar ruta", "Copier le chemin", "Pfad kopieren", "Copiar caminho", "Kopiuj ścieżkę"],
+    SelectAll: ["Select all", "Pilih semua", "Pilih semua", "Seleccionar todo", "Tout sélectionner", "Alles auswählen", "Selecionar tudo", "Zaznacz wszystko"],
+    Cancel: ["Cancel", "Batal", "Batal", "Cancelar", "Annuler", "Abbrechen", "Cancelar", "Anuluj"],
+    Ok: ["OK", "OK", "OK", "Aceptar", "OK", "OK", "OK", "OK"],
+    Close: ["Close", "Tutup", "Tutup", "Cerrar", "Fermer", "Schließen", "Fechar", "Zamknij"],
+    Items: ["items", "item", "item", "elementos", "éléments", "Elemente", "itens", "elementów"],
+    Selected: ["selected", "dipilih", "dipilih", "seleccionados", "sélectionnés", "ausgewählt", "selecionados", "zaznaczone"],
+    Free: ["free", "kosong", "kosong", "libres", "libres", "frei", "livres", "wolne"],
+    Empty: ["This folder is empty.", "Folder ini kosong.", "Folder ini kosong.", "Esta carpeta está vacía.", "Ce dossier est vide.", "Dieser Ordner ist leer.", "Esta pasta está vazia.", "Ten folder jest pusty."],
+    Loading: ["Loading…", "Memuat…", "Memuatkan…", "Cargando…", "Chargement…", "Wird geladen…", "Carregando…", "Wczytywanie…"],
+    Working: ["Working…", "Memproses…", "Memproses…", "Procesando…", "Traitement…", "Wird ausgeführt…", "Processando…", "Przetwarzanie…"],
+    BadName: ["That name can't be used.", "Nama itu tidak bisa dipakai.", "Nama itu tidak boleh digunakan.", "Ese nombre no se puede usar.", "Ce nom ne peut pas être utilisé.", "Dieser Name ist nicht möglich.", "Esse nome não pode ser usado.", "Tej nazwy nie można użyć."],
+    NameTaken: ["That name already exists.", "Nama itu sudah ada.", "Nama itu sudah wujud.", "Ese nombre ya existe.", "Ce nom existe déjà.", "Dieser Name ist bereits vergeben.", "Esse nome já existe.", "Ta nazwa już istnieje."],
+    Theme: ["Theme", "Tema", "Tema", "Tema", "Thème", "Design", "Tema", "Motyw"],
+    System: ["System", "Sistem", "Sistem", "Sistema", "Système", "System", "Sistema", "Systemowy"],
+    Light: ["Light", "Terang", "Cerah", "Claro", "Clair", "Hell", "Claro", "Jasny"],
+    Dark: ["Dark", "Gelap", "Gelap", "Oscuro", "Sombre", "Dunkel", "Escuro", "Ciemny"],
+    Transparency: ["Transparency", "Transparansi", "Ketelusan", "Transparencia", "Transparence", "Transparenz", "Transparência", "Przezroczystość"],
+    Language: ["Language", "Bahasa", "Bahasa", "Idioma", "Langue", "Sprache", "Idioma", "Język"],
+    ShowHidden: ["Show hidden files", "Tampilkan file tersembunyi", "Tunjukkan fail tersembunyi", "Mostrar archivos ocultos", "Afficher les fichiers cachés", "Versteckte Dateien anzeigen", "Mostrar arquivos ocultos", "Pokaż ukryte pliki"],
+    About: ["© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · no warranty", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · tanpa jaminan", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · tanpa waranti", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · sin garantía", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · sans garantie", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · ohne Gewährleistung", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · sem garantia", "© 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH) · GPL-3.0 · bez gwarancji"],
+    Undo: ["Undo", "Batalkan (undo)", "Buat asal", "Deshacer", "Annuler l’action", "Rückgängig", "Desfazer", "Cofnij"],
+    Pause: ["Pause", "Jeda", "Jeda", "Pausar", "Pause", "Anhalten", "Pausar", "Wstrzymaj"],
+    Resume: ["Resume", "Lanjutkan", "Sambung", "Reanudar", "Reprendre", "Fortsetzen", "Retomar", "Wznów"],
+    Preview: ["Preview (Alt+P)", "Pratinjau (Alt+P)", "Pratonton (Alt+P)", "Vista previa (Alt+P)", "Aperçu (Alt+P)", "Vorschau (Alt+P)", "Visualização (Alt+P)", "Podgląd (Alt+P)"],
+    Details: ["Details", "Detail", "Butiran", "Detalles", "Détails", "Details", "Detalhes", "Szczegóły"],
+    Thumbnails: ["Thumbnails", "Gambar mini", "Lakaran kecil", "Miniaturas", "Miniatures", "Miniaturansichten", "Miniaturas", "Miniatury"],
+    PickFile: ["Select a file to see it here.", "Pilih file untuk melihatnya di sini.", "Pilih fail untuk melihatnya di sini.", "Selecciona un archivo para verlo aquí.", "Sélectionnez un fichier pour le voir ici.", "Datei auswählen, um sie hier zu sehen.", "Selecione um arquivo para vê-lo aqui.", "Wybierz plik, aby go tu zobaczyć."],
+    SearchTip: ["Enter: subfolders · Ctrl+Enter: all drives · *.pdf;*.jpg", "Enter: subfolder · Ctrl+Enter: semua drive · *.pdf;*.jpg", "Enter: subfolder · Ctrl+Enter: semua pemacu · *.pdf;*.jpg", "Enter: subcarpetas · Ctrl+Enter: todas las unidades · *.pdf;*.jpg", "Entrée : sous-dossiers · Ctrl+Entrée : tous les disques · *.pdf;*.jpg", "Enter: Unterordner · Strg+Enter: alle Laufwerke · *.pdf;*.jpg", "Enter: subpastas · Ctrl+Enter: todas as unidades · *.pdf;*.jpg", "Enter: podfoldery · Ctrl+Enter: wszystkie dyski · *.pdf;*.jpg"],
+    Extract: ["Extract", "Ekstrak", "Ekstrak", "Extraer", "Extraire", "Entpacken", "Extrair", "Wyodrębnij"],
+    Compress: ["Compress…", "Kompres…", "Mampatkan…", "Comprimir…", "Compresser…", "Komprimieren…", "Compactar…", "Skompresuj…"],
+    Password: ["Archive password", "Kata sandi arsip", "Kata laluan arkib", "Contraseña del archivo", "Mot de passe de l’archive", "Archiv-Kennwort", "Senha do arquivo", "Hasło archiwum"],
+    ArchiveReadOnly: ["Archives can't be changed: extract first.", "Arsip tidak bisa diubah: ekstrak dulu.", "Arkib tidak boleh diubah: ekstrak dahulu.", "Los archivos comprimidos no se pueden cambiar: extrae primero.", "Les archives ne sont pas modifiables : extrayez d’abord.", "Archive sind nicht änderbar: zuerst entpacken.", "Arquivos compactados não podem ser alterados: extraia primeiro.", "Archiwów nie można zmieniać: najpierw wyodrębnij."],
+    DiskMap: ["Disk map of this folder", "Peta disk folder ini", "Peta cakera folder ini", "Mapa de disco de esta carpeta", "Carte du disque de ce dossier", "Speicherkarte dieses Ordners", "Mapa de disco desta pasta", "Mapa dysku tego folderu"],
+    Split: ["Split view (F3)", "Tampilan terbagi (F3)", "Paparan terbahagi (F3)", "Vista dividida (F3)", "Vue partagée (F3)", "Geteilte Ansicht (F3)", "Vista dividida (F3)", "Widok podzielony (F3)"],
+    AddFavorite: ["Add to favorites", "Tambahkan ke favorit", "Tambah ke kegemaran", "Añadir a favoritos", "Ajouter aux favoris", "Zu Favoriten hinzufügen", "Adicionar aos favoritos", "Dodaj do ulubionych"],
+    RemoveFavorite: ["Remove from favorites", "Hapus dari favorit", "Buang daripada kegemaran", "Quitar de favoritos", "Retirer des favoris", "Aus Favoriten entfernen", "Remover dos favoritos", "Usuń z ulubionych"],
+    Pin: ["Pin tab", "Sematkan tab", "Pin tab", "Fijar pestaña", "Épingler l’onglet", "Tab anheften", "Fixar guia", "Przypnij kartę"],
+    Unpin: ["Unpin tab", "Lepas sematan", "Nyahpin tab", "Desfijar pestaña", "Détacher l’onglet", "Tab lösen", "Desafixar guia", "Odepnij kartę"],
+    CloseTab: ["Close tab", "Tutup tab", "Tutup tab", "Cerrar pestaña", "Fermer l’onglet", "Tab schließen", "Fechar guia", "Zamknij kartę"],
+    Bin: ["Recycle Bin", "Recycle Bin", "Tong Kitar Semula", "Papelera", "Corbeille", "Papierkorb", "Lixeira", "Kosz"],
+    FolderSizes: ["Calculate folder sizes", "Hitung ukuran folder", "Kira saiz folder", "Calcular tamaño de carpetas", "Calculer la taille des dossiers", "Ordnergrößen berechnen", "Calcular tamanho das pastas", "Oblicz rozmiary folderów"],
+    StartAtLogin: ["Start Racko when I sign in", "Jalankan Racko saat masuk komputer", "Mulakan Racko apabila log masuk", "Abrir Racko al iniciar sesión", "Lancer Racko à l’ouverture de session", "Racko bei der Anmeldung starten", "Iniciar o Racko ao entrar", "Uruchamiaj Racko po zalogowaniu"],
+    Cleaner: ["Developer cleaner", "Pembersih developer", "Pembersih pembangun", "Limpiador para desarrolladores", "Nettoyeur développeur", "Entwickler-Bereinigung", "Limpador para desenvolvedores", "Czyszczenie dla programistów"],
+    CleanerAbout: ["Finds target, node_modules and __pycache__ folders that can be built again.", "Mencari folder target, node_modules, dan __pycache__ yang bisa dibuat ulang.", "Mencari folder target, node_modules dan __pycache__ yang boleh dibina semula.", "Busca carpetas target, node_modules y __pycache__ que se pueden volver a generar.", "Trouve les dossiers target, node_modules et __pycache__ qui peuvent être recréés.", "Findet target-, node_modules- und __pycache__-Ordner, die neu erzeugt werden können.", "Encontra pastas target, node_modules e __pycache__ que podem ser recriadas.", "Znajduje foldery target, node_modules i __pycache__, które można zbudować od nowa."],
+    Scan: ["Scan this folder", "Pindai folder ini", "Imbas folder ini", "Analizar esta carpeta", "Analyser ce dossier", "Diesen Ordner prüfen", "Analisar esta pasta", "Przeskanuj ten folder"],
+    NothingFound: ["Nothing to clean here.", "Tidak ada yang perlu dibersihkan.", "Tiada apa untuk dibersihkan.", "No hay nada que limpiar.", "Rien à nettoyer.", "Nichts zu bereinigen.", "Nada para limpar.", "Nie ma tu nic do czyszczenia."],
 }

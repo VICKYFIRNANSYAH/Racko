@@ -30,7 +30,7 @@ impl Drop for Map {
 }
 
 /// Bytes of all files under `dir`; links are not followed.
-fn weigh(dir: &Path, cancel: &AtomicBool) -> u64 {
+pub fn weigh(dir: &Path, cancel: &AtomicBool) -> u64 {
     let mut total = 0;
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {

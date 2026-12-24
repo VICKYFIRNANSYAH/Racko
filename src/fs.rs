@@ -16,6 +16,8 @@ pub struct Entry {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub hidden: bool,
+    /// 0 an ordinary file, 1 only in the cloud (OneDrive), 2 kept on this device
+    pub cloud: u8,
 }
 
 impl Entry {
@@ -31,6 +33,24 @@ impl Entry {
 fn is_hidden(_name: &str, meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     meta.file_attributes() & 0x2 != 0
+}
+
+#[cfg(windows)]
+fn cloud_state(meta: &std::fs::Metadata) -> u8 {
+    use std::os::windows::fs::MetadataExt;
+    let a = meta.file_attributes();
+    if a & 0x0040_0000 != 0 {
+        1
+    } else if a & 0x0008_0000 != 0 {
+        2
+    } else {
+        0
+    }
+}
+
+#[cfg(not(windows))]
+fn cloud_state(_meta: &std::fs::Metadata) -> u8 {
+    0
 }
 
 #[cfg(not(windows))]
@@ -51,11 +71,12 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
         let Ok(mut meta) = item.metadata() else { continue };
         let name = item.file_name().to_string_lossy().into_owned();
         let hidden = is_hidden(&name, &meta);
+        let cloud = cloud_state(&meta);
         if meta.file_type().is_symlink() {
             // show a link as what it points at; a broken one stays a file
             meta = std::fs::metadata(item.path()).unwrap_or(meta);
         }
-        out.push(Entry { key: name.to_lowercase(), name, dir: meta.is_dir(), size: meta.len(), modified: meta.modified().ok(), hidden });
+        out.push(Entry { key: name.to_lowercase(), name, dir: meta.is_dir(), size: meta.len(), modified: meta.modified().ok(), hidden, cloud });
     }
     Ok(out)
 }
@@ -182,7 +203,7 @@ mod tests {
     use super::*;
 
     fn entry(name: &str, dir: bool, size: u64) -> Entry {
-        Entry { name: name.into(), key: name.to_lowercase(), dir, size, modified: None, hidden: name.starts_with('.') }
+        Entry { name: name.into(), key: name.to_lowercase(), dir, size, modified: None, hidden: name.starts_with('.'), cloud: 0 }
     }
 
     #[test]

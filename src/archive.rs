@@ -123,7 +123,7 @@ pub fn list(file: &Path, inner: &str) -> io::Result<Vec<Entry>> {
             }
         }
     }
-    Ok(found.into_iter().map(|(name, (dir, size, modified))| Entry { key: name.to_lowercase(), name, dir, size, modified, hidden: false }).collect())
+    Ok(found.into_iter().map(|(name, (dir, size, modified))| Entry { key: name.to_lowercase(), name, dir, size, modified, hidden: false, cloud: 0 }).collect())
 }
 
 /// Where an entry goes: `None` if it is not wanted. With `wanted` "a/b", "a/b/c" lands at "b/c".

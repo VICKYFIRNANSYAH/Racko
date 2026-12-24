@@ -57,6 +57,7 @@ pub fn start(roots: Vec<PathBuf>, needle: String, ctx: egui::Context) -> Search 
                     size: meta.as_ref().map_or(0, |m| m.len()),
                     modified: meta.and_then(|m| m.modified().ok()),
                     hidden: false,
+                    cloud: 0,
                 });
                 total += 1;
             }

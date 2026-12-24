@@ -7,9 +7,9 @@ use crate::config::Config;
 use crate::fs::{self, Entry};
 use crate::i18n::T;
 use crate::history::Undo;
-use crate::{archive, clean, media, ops, search, theme, treemap, watch, Args};
+use crate::{archive, clean, extras, media, ops, search, theme, treemap, watch, Args};
 use eframe::egui::{self, Key, Modifiers};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -145,6 +145,14 @@ pub enum Act {
     CopyPath,
     SelectAll,
     Undo,
+    ToggleSplit,
+    Favorite(PathBuf),
+    Unfavorite(PathBuf),
+    TogglePin(usize),
+    /// open or close a folder of the tree in the sidebar
+    Expand(PathBuf),
+    OpenBin,
+    FolderSizes,
     /// every drive instead of the folder's subfolders
     Search(bool),
     Extract,
@@ -169,6 +177,14 @@ pub struct App {
     pub media: media::Media,
     /// how many cells a row of the grid holds, for the arrow keys
     pub per_row: usize,
+    /// the other tab on screen in split view
+    pub split: Option<usize>,
+    /// folders opened in the sidebar, with what is inside once it is read
+    pub tree: HashMap<PathBuf, Option<Vec<PathBuf>>>,
+    tree_in: (std::sync::mpsc::Sender<(PathBuf, Vec<PathBuf>)>, Receiver<(PathBuf, Vec<PathBuf>)>),
+    pub sizes: HashMap<PathBuf, u64>,
+    sizes_in: Option<Receiver<(PathBuf, u64)>>,
+    pub at_login: bool,
     /// the disk map on screen instead of the list
     pub map: Option<treemap::Map>,
     /// where the running extraction puts things, in case it has to be tried with a password
@@ -263,6 +279,12 @@ impl App {
             watcher: watch::Watcher::new(cc.egui_ctx.clone()),
             media: media::Media::new(cc.egui_ctx.clone()),
             per_row: 1,
+            split: None,
+            tree: HashMap::new(),
+            tree_in: channel(),
+            sizes: HashMap::new(),
+            sizes_in: None,
+            at_login: extras::starts_at_login(),
             map: None,
             unpacking: None,
             dragging: Vec::new(),
@@ -280,8 +302,31 @@ impl App {
             screenshot: args.screenshot.map(|p| (p, Instant::now() + Duration::from_secs(3))),
         };
         cc.egui_ctx.set_zoom_factor(f32::from(app.config.zoom) / 100.0);
+        app.config.pinned = app.config.pinned.min(app.tabs.len());
         app.load(app.active, &cc.egui_ctx);
+        if app.config.split {
+            app.open_split(&cc.egui_ctx);
+        }
         app
+    }
+
+    /// Shows a second pane: the next tab, or a new one on the same folder.
+    fn open_split(&mut self, ctx: &egui::Context) {
+        if self.tabs.len() == 1 {
+            self.tabs.push(Tab::new(self.tab().path.clone()));
+        }
+        let other = (self.active + 1) % self.tabs.len();
+        self.split = Some(other);
+        self.load(other, ctx);
+    }
+
+    /// Reads again what is on screen.
+    fn reload(&mut self, ctx: &egui::Context) {
+        self.sizes.clear();
+        self.load(self.active, ctx);
+        if let Some(other) = self.split {
+            self.load(other, ctx);
+        }
     }
 
     pub fn text(&self, t: T) -> &'static str {
@@ -363,6 +408,25 @@ impl App {
         if let Some(m) = &mut self.map {
             m.receive();
         }
+        for (folder, inside) in self.tree_in.1.try_iter() {
+            if let Some(slot) = self.tree.get_mut(&folder) {
+                *slot = Some(inside);
+            }
+        }
+        if let Some(rx) = &self.sizes_in {
+            loop {
+                match rx.try_recv() {
+                    Ok((folder, bytes)) => {
+                        self.sizes.insert(folder, bytes);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.sizes_in = None;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
         if let Some(d) = self.drives_in.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.drives = d;
             self.drives_in = None;
@@ -378,7 +442,7 @@ impl App {
             // what the cleaner was told to remove leaves its list only once it is really gone
             self.cleaner.found.retain(|f| f.0.path.exists());
             self.message = errors.first().map(|first| if errors.len() > 1 { format!("{first} (+{})", errors.len() - 1) } else { first.clone() });
-            self.load(self.active, ctx);
+            self.reload(ctx);
             self.drives_in = Some(drives(ctx.clone()));
             match report.taken_out {
                 Some((ops::After::Open, paths)) => paths.into_iter().for_each(|p| self.open(p)),
@@ -522,7 +586,7 @@ impl App {
                 }
             }
             Act::Refresh => {
-                self.load(self.active, ctx);
+                self.reload(ctx);
                 self.drives_in = Some(drives(ctx.clone()));
             }
             Act::NewTab(p) => {
@@ -533,7 +597,8 @@ impl App {
                 self.load(self.active, ctx);
             }
             Act::CloseTab(i) => {
-                if self.tabs.len() == 1 {
+                if i < self.config.pinned {
+                } else if self.tabs.len() == 1 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 } else if i < self.tabs.len() {
                     self.tabs.remove(i);
@@ -541,11 +606,20 @@ impl App {
                     if self.active > i || self.active >= self.tabs.len() {
                         self.active -= 1;
                     }
+                    if let Some(s) = self.split {
+                        let s = if s > i { s - 1 } else { s };
+                        self.split = (self.split != Some(i) && s != self.active && self.tabs.len() > 1).then_some(s);
+                        self.config.split = self.split.is_some();
+                    }
                     self.load(self.active, ctx);
                 }
             }
             Act::SwitchTab(i) => {
-                self.active = i.min(self.tabs.len() - 1);
+                let i = i.min(self.tabs.len() - 1);
+                if self.split == Some(i) {
+                    self.split = Some(self.active);
+                }
+                self.active = i;
                 self.tools_open = false;
                 self.map = None;
                 self.address = None;
@@ -628,6 +702,64 @@ impl App {
                 t.selected = t.view.iter().map(|&i| t.entries[i].name.clone()).collect();
             }
             Act::Resort => self.resort(),
+            Act::ToggleSplit => {
+                self.config.split = self.split.is_none();
+                if self.split.take().is_none() {
+                    self.tools_open = false;
+                    self.map = None;
+                    self.open_split(ctx);
+                }
+            }
+            Act::Favorite(p) => {
+                if !self.config.favorites.contains(&p) {
+                    self.config.favorites.push(p);
+                }
+            }
+            Act::Unfavorite(p) => self.config.favorites.retain(|f| *f != p),
+            Act::TogglePin(i) => {
+                if i < self.tabs.len() {
+                    let pinned = i < self.config.pinned;
+                    // the tab moves to the border between pinned and not
+                    let to = if pinned { self.config.pinned - 1 } else { self.config.pinned };
+                    let shift = |k: usize| {
+                        if k == i {
+                            to
+                        } else if i < to && k > i && k <= to {
+                            k - 1
+                        } else if to < i && k >= to && k < i {
+                            k + 1
+                        } else {
+                            k
+                        }
+                    };
+                    self.active = shift(self.active);
+                    self.split = self.split.map(shift);
+                    let tab = self.tabs.remove(i);
+                    self.tabs.insert(to, tab);
+                    self.config.pinned = if pinned { self.config.pinned - 1 } else { self.config.pinned + 1 };
+                }
+            }
+            Act::Expand(folder) => {
+                if self.tree.remove(&folder).is_none() {
+                    self.tree.insert(folder.clone(), None);
+                    let (tx, ctx) = (self.tree_in.0.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let inside = extras::subfolders(&folder);
+                        let _ = tx.send((folder, inside));
+                        ctx.request_repaint();
+                    });
+                }
+            }
+            Act::OpenBin => {
+                if let Err(e) = extras::open_bin() {
+                    self.message = Some(e.to_string());
+                }
+            }
+            Act::FolderSizes => {
+                let t = self.tab();
+                let folders = t.view.iter().map(|&i| &t.entries[i]).filter(|e| e.dir).map(|e| t.path.join(&e.name)).collect();
+                self.sizes_in = Some(extras::weigh_all(folders, ctx.clone()));
+            }
             Act::Search(everywhere) => {
                 let drives: Vec<PathBuf> = self.drives.iter().map(|d| d.mount.clone()).collect();
                 let t = self.tab_mut();
@@ -758,6 +890,9 @@ impl App {
         if pressed(Modifiers::NONE, Key::Backspace) {
             self.acts.push(Act::Up);
         }
+        if pressed(Modifiers::NONE, Key::F3) {
+            self.acts.push(Act::ToggleSplit);
+        }
         if pressed(Modifiers::ALT, Key::P) {
             self.config.preview = !self.config.preview;
         }
@@ -833,9 +968,13 @@ impl eframe::App for App {
         }
         self.was_focused = focused;
         let shown = self.tabs[self.active].path.clone();
-        self.watcher.follow(&[&shown]);
+        let other = self.split.map(|i| self.tabs[i].path.clone());
+        match &other {
+            Some(o) => self.watcher.follow(&[&shown, o]),
+            None => self.watcher.follow(&[&shown]),
+        }
         if self.watcher.changed() && self.job.is_none() {
-            self.load(self.active, ctx);
+            self.reload(ctx);
         }
         if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -882,7 +1021,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("racko-test-results-{}", std::process::id()));
         std::fs::create_dir_all(d.join("sub")).unwrap();
         std::fs::write(d.join("sub/n.txt"), "1").unwrap();
-        let entry = |p: PathBuf| Entry { name: p.to_string_lossy().into_owned(), key: folder_name(&p), dir: false, size: 1, modified: None, hidden: false };
+        let entry = |p: PathBuf| Entry { name: p.to_string_lossy().into_owned(), key: folder_name(&p), dir: false, size: 1, modified: None, hidden: false, cloud: 0 };
         let mut tab = Tab::new(d.clone());
         tab.results = Some(search::start(vec![d.join("sub")], "nothing".into(), egui::Context::default()));
         tab.entries = vec![entry(d.join("sub/n.txt")), entry(d.join("sub/gone.txt"))];
