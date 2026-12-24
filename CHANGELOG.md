@@ -8,16 +8,34 @@
 - Several copies, moves, deletes and archive jobs run at once
 - A Windows installer
 - Interface tests that click, drag and type in the window and check the files on disk
+- The path sits in the toolbar as names to click; a click beside them lets a path be typed
+- Drives show how full they are
+- "Today" and "Yesterday" in the date column
+
+### Changed
+
+- A new look: steel and copper for the light and dark themes, a clearer file list, and a filled
+  button for what a dialog is about to do
+- File icons show their kind with a symbol and a colour: picture, video, audio, archive, PDF,
+  document, sheet, slides, code, script, program, disc image and font
+- What changed in the last three hours has a green dot instead of a green name
+- On Linux the drive list leaves out Docker's mounts
+- The tools page: how full the drive is, then a card for each tool; the cleaner's finds show their
+  sum and share, can be looked at before they are removed, and the scan can be cancelled
+- The disk map has a list beside it, biggest first
 
 ### Fixed
 
 - Taking a picture with `--screenshot` no longer overwrites the saved settings.
 - Closing the window during a copy left a half copied file under the real name; now it asks first, and a file only gets its name once it is whole
+- The disk map had no button to close it, and asking for it from the tools page could close it
 - No menu on the empty space under the files, so no New folder or Paste there
 - Pasting a file list did nothing when Ctrl was let go before V
 - Delete or paste asked for while another job ran was silently ignored
 - The window could open taller than the screen, hiding the status bar
 - Packing one big file showed no progress and could not be paused
+- On macOS, a big file copied to another drive showed no progress and could not be paused or cancelled half way
+- Undo did not bring back what was deleted from a folder reached through a link or, on Windows, a short 8.3 name
 
 ### Changed
 

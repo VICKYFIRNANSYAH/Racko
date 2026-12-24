@@ -3,7 +3,7 @@
 
 //! Icons drawn with lines, so they look the same on every system, and the "rack R" logo.
 
-use eframe::egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
+use eframe::egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
@@ -37,32 +37,197 @@ pub enum Icon {
     Pin,
     Chevron,
     ChevronDown,
+    Search,
 }
 
-/// A page with a coloured band that tells the kind of file.
+/// What a file is, as far as its extension tells: it decides the symbol and the colour.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    Picture,
+    Video,
+    Audio,
+    Archive,
+    Pdf,
+    Document,
+    Text,
+    Sheet,
+    Slides,
+    Code,
+    Script,
+    Program,
+    Disc,
+    Font,
+    Other,
+}
+
+impl Kind {
+    fn of(ext: &str) -> Kind {
+        match ext {
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff" | "heic" | "avif" | "raw" | "psd" => Kind::Picture,
+            "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "flv" | "m4v" | "mpg" | "mpeg" | "3gp" => Kind::Video,
+            "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "wma" | "opus" | "mid" => Kind::Audio,
+            "zip" | "7z" | "rar" | "gz" | "tar" | "bz2" | "xz" | "zst" | "tgz" | "cab" => Kind::Archive,
+            "pdf" => Kind::Pdf,
+            "doc" | "docx" | "odt" | "rtf" | "pages" | "epub" => Kind::Document,
+            "txt" | "md" | "log" | "ini" | "cfg" | "conf" => Kind::Text,
+            "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv" | "numbers" => Kind::Sheet,
+            "ppt" | "pptx" | "odp" | "key" => Kind::Slides,
+            "rs" | "js" | "ts" | "jsx" | "tsx" | "py" | "c" | "cpp" | "h" | "hpp" | "cs" | "java" | "kt" | "go" | "rb" | "swift" | "dart" | "lua" | "sql" | "html" | "htm" | "css" | "json" | "toml" | "yml" | "yaml" | "xml" | "php" | "vue" => Kind::Code,
+            "sh" | "bash" | "bat" | "cmd" | "ps1" => Kind::Script,
+            "exe" | "msi" | "app" | "appimage" | "deb" | "rpm" | "apk" | "jar" | "bin" | "dll" | "so" => Kind::Program,
+            "iso" | "img" | "dmg" | "vhd" | "vmdk" => Kind::Disc,
+            "ttf" | "otf" | "woff" | "woff2" => Kind::Font,
+            _ => Kind::Other,
+        }
+    }
+
+    fn color(self) -> Option<Color32> {
+        let c: u32 = match self {
+            Kind::Picture => 0x0e93a8,
+            Kind::Video => 0x8b55d6,
+            Kind::Audio => 0xd5478a,
+            Kind::Archive => 0xb57f17,
+            Kind::Pdf => 0xd93a35,
+            Kind::Document => 0x2f6fdb,
+            Kind::Text => 0x6b7686,
+            Kind::Sheet => 0x198a4b,
+            Kind::Slides => 0xd8601f,
+            Kind::Code => 0x5560d4,
+            Kind::Script => 0x3d4756,
+            Kind::Program => 0x4f5d73,
+            Kind::Disc => 0x7a6a9c,
+            Kind::Font => 0x8a5a44,
+            Kind::Other => return None,
+        };
+        Some(Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
+    }
+}
+
+/// A page in the colour of its kind with the symbol everyone knows for it: hills for a picture, a
+/// play mark for a video, a zipper for an archive. Large ones also carry the extension.
 pub fn file(p: &Painter, r: Rect, ext: &str, line: Color32) {
-    paint(p, Icon::File, r, line);
-    let color = match ext {
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff" => 0x2f9e6e,
-        "mp4" | "mkv" | "mov" | "avi" | "webm" => 0x8e5bd0,
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" => 0xd4508c,
-        "zip" | "7z" | "rar" | "gz" | "tar" => 0xb8862b,
-        "pdf" => 0xd64541,
-        "doc" | "docx" | "odt" | "rtf" | "txt" | "md" => 0x2f6fd0,
-        "xls" | "xlsx" | "ods" | "csv" => 0x1f8a4c,
-        "ppt" | "pptx" | "odp" => 0xd8662a,
-        "exe" | "msi" | "bat" | "cmd" | "sh" | "app" | "appimage" => 0x57606f,
-        "rs" | "js" | "ts" | "py" | "c" | "cpp" | "h" | "java" | "go" | "html" | "css" | "json" | "toml" | "yml" | "yaml" | "xml" | "php" => 0x0f8a9d,
-        _ => return,
-    };
+    let kind = Kind::of(ext);
+    let color = kind.color();
     let u = r.width() / 16.0;
-    let band = Rect::from_min_max(r.min + vec2(1.5 * u, 8.0 * u), r.min + vec2(11.5 * u, 13.0 * u));
-    p.rect_filled(band, CornerRadius::same(u as u8), Color32::from_rgb((color >> 16) as u8, (color >> 8) as u8, color as u8));
+    let at = |x: f32, y: f32| pos2(r.min.x + x * u, r.min.y + y * u);
+    let page = vec![at(2.0, 0.5), at(10.0, 0.5), at(14.0, 4.5), at(14.0, 15.5), at(2.0, 15.5)];
+    let corner = vec![at(10.0, 0.5), at(14.0, 4.5), at(10.0, 4.5)];
+    match color {
+        Some(color) => {
+            p.add(Shape::convex_polygon(page, color, Stroke::NONE));
+            p.add(Shape::convex_polygon(corner, Color32::from_white_alpha(100), Stroke::NONE));
+        }
+        // nothing is known about it: an empty page
+        None => {
+            let stroke = Stroke::new((1.0 * u).clamp(1.0, 2.0), line);
+            p.add(Shape::convex_polygon(page, line.gamma_multiply(0.12), stroke));
+            p.add(Shape::convex_polygon(corner, Color32::TRANSPARENT, stroke));
+        }
+    }
+    let ink = if color.is_some() { Color32::WHITE } else { line };
+    let large = r.width() >= 40.0;
+    // the symbol lives in a square of 10 by 10, above the extension where there is room for one
+    // PDF is its own symbol, so it needs no second word under it
+    let labelled = large && !ext.is_empty() && ext.len() <= 4 && !matches!(kind, Kind::Font | Kind::Pdf);
+    let (side, middle) = if labelled { (6.8, 7.2) } else { (8.6, 9.8) };
+    symbol(p, kind, at(8.0 - side / 2.0, middle - side / 2.0), side * u / 10.0, ink);
+    if labelled {
+        p.text(at(8.0, 13.1), Align2::CENTER_CENTER, ext.to_uppercase(), FontId::proportional(2.8 * u), ink);
+    }
+}
+
+fn symbol(p: &Painter, kind: Kind, origin: Pos2, s: f32, ink: Color32) {
+    let at = |x: f32, y: f32| origin + vec2(x * s, y * s);
+    let stroke = Stroke::new((1.1 * s).max(1.2), ink);
+    let line = |points: &[(f32, f32)]| {
+        p.add(Shape::line(points.iter().map(|&(x, y)| at(x, y)).collect::<Vec<Pos2>>(), stroke));
+    };
+    let solid = |points: &[(f32, f32)]| {
+        p.add(Shape::convex_polygon(points.iter().map(|&(x, y)| at(x, y)).collect::<Vec<Pos2>>(), ink, Stroke::NONE));
+    };
+    let block = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        p.rect_filled(Rect::from_min_max(at(x0, y0), at(x1, y1)), CornerRadius::ZERO, ink);
+    };
+    let frame = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        p.rect_stroke(Rect::from_min_max(at(x0, y0), at(x1, y1)), CornerRadius::same(s.min(3.0) as u8), stroke, StrokeKind::Middle);
+    };
+    match kind {
+        Kind::Picture => {
+            p.circle_filled(at(2.6, 2.4), 1.4 * s, ink);
+            solid(&[(0.0, 9.0), (3.5, 4.5), (7.0, 9.0)]);
+            solid(&[(3.8, 9.0), (7.0, 3.2), (10.2, 9.0)]);
+        }
+        Kind::Video => solid(&[(2.2, 0.8), (9.4, 5.0), (2.2, 9.2)]),
+        Kind::Audio => {
+            p.circle_filled(at(3.0, 7.8), 2.1 * s, ink);
+            line(&[(4.6, 7.8), (4.6, 0.8), (8.8, 2.4), (8.8, 4.2)]);
+        }
+        // a zipper with its pull
+        Kind::Archive => {
+            for (k, y) in [-1.0, 0.6, 2.2, 3.8].into_iter().enumerate() {
+                let x = if k % 2 == 0 { 3.4 } else { 5.0 };
+                block(x, y, x + 1.6, y + 1.6);
+            }
+            frame(3.4, 6.2, 6.6, 9.8);
+        }
+        Kind::Pdf => {
+            p.text(at(5.0, 5.0), Align2::CENTER_CENTER, "PDF", FontId::proportional(5.6 * s), ink);
+        }
+        Kind::Document | Kind::Text => {
+            for (y, to) in [(1.0, 10.0), (3.7, 10.0), (6.4, 10.0), (9.1, 6.0)] {
+                line(&[(0.0, y), (to, y)]);
+            }
+        }
+        Kind::Sheet => {
+            frame(0.3, 0.8, 9.7, 9.2);
+            line(&[(0.3, 3.6), (9.7, 3.6)]);
+            line(&[(0.3, 6.4), (9.7, 6.4)]);
+            line(&[(3.8, 3.6), (3.8, 9.2)]);
+        }
+        // a pie chart with its slice drawn out
+        Kind::Slides => {
+            let around = |from: f32, to: f32, cx: f32, cy: f32| {
+                let mut points = vec![(cx, cy)];
+                points.extend((0..=8).map(|i| {
+                    let a = from + (to - from) * i as f32 / 8.0;
+                    (cx + 4.4 * a.cos(), cy + 4.4 * a.sin())
+                }));
+                points
+            };
+            use std::f32::consts::{FRAC_PI_2, PI, TAU};
+            solid(&around(0.0, PI, 4.6, 5.4));
+            solid(&around(PI, PI + FRAC_PI_2, 4.6, 5.4));
+            solid(&around(TAU - FRAC_PI_2, TAU, 5.8, 4.2));
+        }
+        Kind::Code => {
+            line(&[(2.6, 2.2), (0.0, 5.0), (2.6, 7.8)]);
+            line(&[(7.4, 2.2), (10.0, 5.0), (7.4, 7.8)]);
+            line(&[(6.0, 1.2), (4.0, 8.8)]);
+        }
+        Kind::Script => {
+            line(&[(0.5, 1.8), (4.2, 5.0), (0.5, 8.2)]);
+            line(&[(5.2, 8.6), (10.0, 8.6)]);
+        }
+        // a window with its title bar
+        Kind::Program => {
+            frame(0.3, 0.8, 9.7, 9.2);
+            block(0.3, 0.8, 9.7, 3.4);
+        }
+        Kind::Disc => {
+            p.circle_stroke(at(5.0, 5.0), 4.6 * s, stroke);
+            p.circle_filled(at(5.0, 5.0), 1.5 * s, ink);
+        }
+        Kind::Font => {
+            p.text(at(5.0, 5.0), Align2::CENTER_CENTER, "Aa", FontId::proportional(8.0 * s), ink);
+        }
+        Kind::Other => {}
+    }
 }
 
 const COPPER: Color32 = Color32::from_rgb(0xa4, 0x47, 0x1f);
-const FOLDER: Color32 = Color32::from_rgb(0xf2, 0xb8, 0x3c);
-const FOLDER_BACK: Color32 = Color32::from_rgb(0xd9, 0x9a, 0x22);
+const FOLDER: Color32 = Color32::from_rgb(0xf5, 0xbb, 0x49);
+const FOLDER_BACK: Color32 = Color32::from_rgb(0xd0, 0x92, 0x25);
+const FOLDER_EDGE: Color32 = Color32::from_rgb(0xff, 0xd9, 0x8a);
 
 /// The logo as strokes on a 0..1 square: the upright, the shelf-shaped bowl and the leg.
 const LOGO: [[[f32; 2]; 2]; 5] = [
@@ -238,11 +403,29 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, color: Color32) {
         }
         Icon::Folder => {
             block(1.0, 2.5, 8.0, 7.0, FOLDER_BACK);
-            block(1.0, 4.5, 15.0, 13.5, FOLDER);
+            block(1.0, 4.8, 15.0, 13.8, FOLDER);
+            // the lip of the front pocket
+            p.line_segment([at(2.2, 6.0), at(13.8, 6.0)], Stroke::new((0.7 * u).max(1.0), FOLDER_EDGE));
+        }
+        Icon::Search => {
+            p.circle_stroke(at(7.0, 7.0), 4.3 * u, stroke);
+            line(&[(10.2, 10.2), (13.8, 13.8)]);
         }
         Icon::File => {
             line(&[(3.5, 1.5), (10.0, 1.5), (13.0, 4.5), (13.0, 14.5), (3.5, 14.5), (3.5, 1.5)]);
             line(&[(10.0, 1.5), (10.0, 4.5), (13.0, 4.5)]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn common_files_get_their_kind() {
+        for (ext, kind) in [("jpg", Kind::Picture), ("mp4", Kind::Video), ("mp3", Kind::Audio), ("rar", Kind::Archive), ("pdf", Kind::Pdf), ("docx", Kind::Document), ("txt", Kind::Text), ("csv", Kind::Sheet), ("pptx", Kind::Slides), ("rs", Kind::Code), ("sh", Kind::Script), ("exe", Kind::Program), ("iso", Kind::Disc), ("ttf", Kind::Font), ("", Kind::Other)] {
+            assert_eq!(Kind::of(ext), kind, "{ext:?}");
         }
     }
 }

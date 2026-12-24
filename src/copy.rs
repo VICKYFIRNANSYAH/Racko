@@ -94,11 +94,97 @@ fn contents(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     Ok(())
 }
 
-/// macOS: the system's copy keeps dates, tags and other attributes, but tells nothing until done.
+/// macOS: a clone where the drive can make one, done at once and taking no more room. Otherwise
+/// the system's copy, which keeps dates, tags and other attributes, and calls back as it goes.
 #[cfg(target_os = "macos")]
 fn contents(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
-    let bytes = std::fs::copy(src, dst)?;
-    progress.bytes.fetch_add(bytes, Ordering::Relaxed);
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    // from copyfile.h
+    const ALL: u32 = 0b1111; // access list, mode and dates, extended attributes, contents
+    const STATUS_CB: u32 = 6;
+    const STATUS_CTX: u32 = 7;
+    const COPIED: u32 = 8;
+    const COPY_DATA: c_int = 4;
+    const IN_PROGRESS: c_int = 4;
+    const CONTINUE: c_int = 0;
+    const QUIT: c_int = 2;
+
+    type Status = unsafe extern "C" fn(c_int, c_int, *mut c_void, *const c_char, *const c_char, *mut c_void) -> c_int;
+    extern "C" {
+        fn clonefile(from: *const c_char, to: *const c_char, flags: u32) -> c_int;
+        fn copyfile_state_alloc() -> *mut c_void;
+        fn copyfile_state_free(state: *mut c_void) -> c_int;
+        fn copyfile_state_set(state: *mut c_void, flag: u32, value: *const c_void) -> c_int;
+        fn copyfile_state_get(state: *mut c_void, flag: u32, value: *mut c_void) -> c_int;
+        fn fcopyfile(from: c_int, to: c_int, state: *mut c_void, flags: u32) -> c_int;
+    }
+
+    struct Watch<'a> {
+        progress: &'a Progress,
+        counted: u64,
+    }
+
+    unsafe extern "C" fn step(what: c_int, stage: c_int, state: *mut c_void, _: *const c_char, _: *const c_char, data: *mut c_void) -> c_int {
+        if (what, stage) != (COPY_DATA, IN_PROGRESS) {
+            return CONTINUE;
+        }
+        // SAFETY: `data` is the `Watch` below, which outlives the call that runs this
+        let watch = unsafe { &mut *data.cast::<Watch>() };
+        let mut copied: i64 = 0;
+        // SAFETY: `state` is the running copy's, and this value is an `off_t`
+        if unsafe { copyfile_state_get(state, COPIED, (&mut copied as *mut i64).cast()) } == 0 {
+            let copied = copied.max(0) as u64;
+            watch.progress.bytes.fetch_add(copied.saturating_sub(watch.counted), Ordering::Relaxed);
+            watch.counted = copied;
+        }
+        // waits here while paused
+        if watch.progress.stopped() {
+            QUIT
+        } else {
+            CONTINUE
+        }
+    }
+
+    let meta = std::fs::metadata(src)?;
+    // a pipe or a device would be read forever
+    if !meta.is_file() {
+        return Err(io::Error::other(format!("not a regular file: {}", src.display())));
+    }
+    // the tests copy within one drive, where a clone is over before it can be paused
+    if !cfg!(test) {
+        let (from, to) = (CString::new(src.as_os_str().as_bytes())?, CString::new(dst.as_os_str().as_bytes())?);
+        // SAFETY: both names end in zero. It fails on another drive and where clones are unknown
+        if unsafe { clonefile(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+            progress.bytes.fetch_add(meta.len(), Ordering::Relaxed);
+            return Ok(());
+        }
+    }
+    let from = File::open(src)?;
+    let to = std::fs::OpenOptions::new().write(true).create_new(true).mode(meta.permissions().mode()).open(dst)?;
+    let mut watch = Watch { progress, counted: 0 };
+    let callback: Status = step;
+    // SAFETY: the files stay open and `watch` lives until the state is freed
+    let (done, error) = unsafe {
+        let state = copyfile_state_alloc();
+        if state.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        copyfile_state_set(state, STATUS_CB, callback as *const c_void);
+        copyfile_state_set(state, STATUS_CTX, (&mut watch as *mut Watch).cast());
+        let done = fcopyfile(from.as_raw_fd(), to.as_raw_fd(), state, ALL);
+        let error = io::Error::last_os_error();
+        copyfile_state_free(state);
+        (done, error)
+    };
+    if done < 0 {
+        return Err(if progress.cancel.load(Ordering::Relaxed) { io::Error::other("cancelled") } else { error });
+    }
+    // what the callback did not count
+    progress.bytes.fetch_add(meta.len().saturating_sub(watch.counted), Ordering::Relaxed);
     Ok(())
 }
 
@@ -250,7 +336,18 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_keeps_the_attributes() {
+        let d = scratch("attributes");
+        std::fs::write(d.join("old"), "1").unwrap();
+        let xattr = |args: &[&str]| std::process::Command::new("xattr").args(args).current_dir(&d).output().unwrap();
+        assert!(xattr(&["-w", "user.racko", "kept", "old"]).status.success());
+        file(&d.join("old"), &d.join("new"), &Progress::default()).unwrap();
+        assert_eq!(xattr(&["-p", "user.racko", "new"]).stdout, b"kept\n");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn a_big_file_can_be_cancelled_half_way() {
         let d = scratch("cancel");

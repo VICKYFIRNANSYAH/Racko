@@ -63,6 +63,8 @@ impl Scratch {
 
     fn names(&self, dir: &str) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(self.at(dir)).unwrap().map(|i| i.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        // Finder leaves this in a folder it moved something to the Trash from
+        names.retain(|n| n != ".DS_Store");
         names.sort();
         names
     }
@@ -680,7 +682,8 @@ fn other_work_runs_beside_a_copy_and_what_would_clash_waits() {
     w.click_row("gone.txt");
     w.key(Modifiers::NONE, Key::Delete);
     w.click("OK");
-    until(&mut w, "the delete", |_| !s.has("to/gone.txt"));
+    // and the job itself over, which on macOS is a moment after the file has left
+    until(&mut w, "the delete", |w| !s.has("to/gone.txt") && w.app.jobs.len() == 1);
     // moving away what is being copied does wait
     w.app.acts.push(Act::Go(s.0.clone()));
     w.wait(100);
@@ -989,4 +992,64 @@ fn a_folder_that_cannot_be_read_says_why() {
     w.key(Modifiers::NONE, Key::Backspace);
     w.settle();
     assert!(w.app.tab().error.is_none() && w.app.tab().path == s.0);
+}
+
+#[test]
+fn the_address_bar_goes_up_by_a_click_and_takes_a_typed_path() {
+    let s = Scratch::new("crumbs");
+    s.dir("inner");
+    let mut w = Window::open(&s.at("inner"));
+    w.click(&crate::app::folder_name(&s.0));
+    w.settle();
+    assert_eq!(w.app.tab().path, s.0);
+    // at the top of the drive there is one name, and the rest of the bar is free
+    let top = s.0.ancestors().last().expect("a root").to_path_buf();
+    w.go(&top);
+    w.click_at(pos2(600.0, 64.0));
+    w.frame(Vec::new());
+    assert_eq!(w.app.address, Some(top.display().to_string()), "{:?}", w.texts);
+}
+
+#[test]
+fn the_tools_open_the_disk_map_and_tick_what_the_cleaner_found() {
+    let s = Scratch::new("tools-page");
+    s.file("app/package.json", "{}");
+    s.file("app/node_modules/dep/index.js", "12345678");
+    let mut w = Window::open(&s.0);
+    w.app.tools_open = true;
+    w.settle();
+    w.click("Open");
+    w.wait(300);
+    assert!(w.app.map.is_some() && !w.app.tools_open);
+    // back to the tools with the map still under them, and ask for it again
+    w.app.tools_open = true;
+    w.settle();
+    w.click("Open");
+    w.wait(300);
+    assert!(w.app.map.is_some() && !w.app.tools_open);
+    w.click("Close");
+    w.settle();
+    assert!(w.app.map.is_none());
+    w.app.tools_open = true;
+    w.settle();
+    w.click("Scan this folder");
+    w.settle();
+    let ticked = |w: &Window| w.app.cleaner.found.iter().filter(|f| f.1).count();
+    w.click("Select all");
+    w.settle();
+    assert_eq!(ticked(&w), 1);
+    w.click("Select all");
+    w.settle();
+    assert_eq!(ticked(&w), 0);
+    // a click on the row ticks it, and the question names the project
+    let name = std::path::Path::new("app").join("node_modules");
+    w.click(&name.display().to_string());
+    w.settle();
+    assert_eq!(ticked(&w), 1);
+    w.click("Move to Recycle Bin (1, 8 B)");
+    w.settle();
+    assert!(w.shown(&name.display().to_string()), "{:?}", w.texts);
+    w.click("Cancel");
+    w.settle();
+    assert!(s.has("app/node_modules"));
 }

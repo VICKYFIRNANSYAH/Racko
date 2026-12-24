@@ -89,6 +89,7 @@ pub struct Drive {
     pub mount: PathBuf,
     pub label: String,
     pub free: u64,
+    pub total: u64,
 }
 
 pub struct Clip {
@@ -189,6 +190,12 @@ pub struct Cleaner {
 impl Cleaner {
     pub fn scanning(&self) -> bool {
         self.scanning.is_some()
+    }
+
+    /// Gives up a scan half way.
+    pub fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.scanning = None;
     }
 }
 
@@ -310,14 +317,14 @@ fn drives(ctx: egui::Context) -> Receiver<Vec<Drive>> {
         let list: &[sysinfo::Disk] = &disks;
         let mut out: Vec<Drive> = list
             .iter()
-            .filter(|d| !["/boot", "/snap", "/System", "/private"].iter().any(|p| d.mount_point().starts_with(p)))
+            .filter(|d| !["/boot", "/snap", "/System", "/private", "/var/lib/docker", "/var/lib/containers", "/run/credentials"].iter().any(|p| d.mount_point().starts_with(p)))
             .map(|d| {
                 let mount = d.mount_point().to_path_buf();
                 let name = d.name().to_string_lossy();
                 let place = mount.display().to_string();
                 let label = if name.is_empty() || !cfg!(windows) { place } else { format!("{name} ({})", place.trim_end_matches('\\')) };
                 let label = label.trim_end_matches(if cfg!(windows) { '\\' } else { '\0' }).to_string();
-                Drive { mount, label, free: d.available_space() }
+                Drive { mount, label, free: d.available_space(), total: d.total_space() }
             })
             .collect();
         out.sort_by(|a, b| a.mount.cmp(&b.mount));
@@ -1059,11 +1066,10 @@ impl App {
                 }
             }
             Act::Map => {
+                // asked for from the tools page it is always opened, also when one lies under it
+                let open = self.tools_open || self.map.is_none();
                 self.tools_open = false;
-                self.map = match self.map {
-                    Some(_) => None,
-                    None => Some(treemap::Map::start(self.tab().path.clone(), ctx.clone())),
-                };
+                self.map = open.then(|| treemap::Map::start(self.tab().path.clone(), ctx.clone()));
                 // the list is out of sight under the map: Delete must not reach into it
                 self.tab_mut().selected.clear();
             }
