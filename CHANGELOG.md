@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 (not released yet)
+
+### Added
+
+- A progress card with percentage, speed, time left, pause and cancel
+- Several copies, moves, deletes and archive jobs run at once
+- A Windows installer
+- Interface tests that click, drag and type in the window and check the files on disk
+
+### Fixed
+
+- Taking a picture with `--screenshot` no longer overwrites the saved settings.
+- Closing the window during a copy left a half copied file under the real name; now it asks first, and a file only gets its name once it is whole
+- No menu on the empty space under the files, so no New folder or Paste there
+- Pasting a file list did nothing when Ctrl was let go before V
+- Delete or paste asked for while another job ran was silently ignored
+- The window could open taller than the screen, hiding the status bar
+- Packing one big file showed no progress and could not be paused
+
+### Changed
+
+- As in Explorer, dragging onto another drive copies; hold Shift to move
+- F2 selects the name without its extension
+
 ## 0.2.0 (not released yet)
 
 ### Added

@@ -3,18 +3,69 @@
 
 //! Copying one file so that it keeps its date, and so that a big one shows how far it is and can
 //! be paused or cancelled half way. A file that is already there is never written over.
+//!
+//! What is being written has a name of its own until it is whole. A half copy never carries the
+//! real name, not even when the program is killed or the power goes.
 
 use crate::ops::Progress;
 #[cfg(not(windows))]
 use std::fs::File;
 use std::fs::{FileTimes, Metadata};
 use std::io;
-use std::path::Path;
-use std::sync::atomic::Ordering;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// A name of our own next to `dst`, for what is still being written.
+pub fn part_for(dst: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let name = format!(".racko-part-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let part = dst.with_file_name(name);
+        if std::fs::symlink_metadata(&part).is_err() {
+            return part;
+        }
+    }
+}
+
+/// Gives the finished `part` its real name, unless something has taken that name meanwhile.
+#[cfg(windows)]
+pub fn put(part: &Path, dst: &Path) -> io::Result<()> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    }
+    let (from, to) = (wide(part)?, wide(dst)?);
+    // SAFETY: both names end in zero. No flags: an existing file is not replaced
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn put(part: &Path, dst: &Path) -> io::Result<()> {
+    if std::fs::symlink_metadata(dst).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already exists"));
+    }
+    std::fs::rename(part, dst)
+}
+
+/// Copies the file `src` to `dst`, which must not exist.
+pub fn file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
+    if std::fs::symlink_metadata(dst).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already exists"));
+    }
+    progress.working_on(src);
+    let part = part_for(dst);
+    contents(src, &part, progress).and_then(|()| put(&part, dst)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })
+}
 
 /// Linux and the other Unixes: piece by piece. `io::copy` still lets the kernel do the work.
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
+fn contents(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     use std::io::Read;
     /// how much is copied between two looks at pause and cancel
     const PIECE: u64 = 4 * 1024 * 1024;
@@ -45,10 +96,7 @@ pub fn file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
 
 /// macOS: the system's copy keeps dates, tags and other attributes, but tells nothing until done.
 #[cfg(target_os = "macos")]
-pub fn file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
-    if std::fs::symlink_metadata(dst).is_ok() {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already exists"));
-    }
+fn contents(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     let bytes = std::fs::copy(src, dst)?;
     progress.bytes.fetch_add(bytes, Ordering::Relaxed);
     Ok(())
@@ -56,7 +104,7 @@ pub fn file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
 
 /// Windows: the system's copy keeps dates and attributes, and calls back as it goes.
 #[cfg(windows)]
-pub fn file(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
+fn contents(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
     use std::ffi::c_void;
 
     type Routine = unsafe extern "system" fn(i64, i64, i64, i64, u32, u32, *mut c_void, *mut c_void, *mut c_void) -> u32;

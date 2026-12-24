@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub enum Job {
     Copy(Vec<PathBuf>, PathBuf),
@@ -37,6 +37,12 @@ pub struct Progress {
     pub bytes: AtomicU64,
     pub cancel: AtomicBool,
     pub pause: AtomicBool,
+    /// bytes the job will handle in all; 0 while that is not known
+    pub total: AtomicU64,
+    /// the same in items, for jobs that are not about bytes
+    pub items: AtomicU64,
+    /// the name of what is being worked on
+    pub current: Mutex<String>,
 }
 
 impl Progress {
@@ -47,6 +53,119 @@ impl Progress {
         }
         self.cancel.load(Ordering::Relaxed)
     }
+
+    pub fn working_on(&self, path: &Path) {
+        if let (Ok(mut current), Some(name)) = (self.current.lock(), path.file_name()) {
+            *current = name.to_string_lossy().into_owned();
+        }
+    }
+}
+
+/// How many bytes are in the files at and under `path`. Links count for nothing.
+pub fn bytes_in(path: &Path, progress: &Progress) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        // inside an archive
+        return crate::archive::split(path).map_or(0, |(file, inner)| crate::archive::size(&file, &inner));
+    };
+    if !meta.is_dir() {
+        return if meta.is_file() { meta.len() } else { 0 };
+    }
+    let mut total = 0;
+    for item in std::fs::read_dir(path).into_iter().flatten().flatten() {
+        if progress.stopped() {
+            break;
+        }
+        total += bytes_in(&item.path(), progress);
+    }
+    total
+}
+
+/// Whether both are on the same drive, where moving is only a change of name.
+#[cfg(windows)]
+pub fn same_volume(a: &Path, b: &Path) -> bool {
+    let drive = |p: &Path| std::path::absolute(p).ok()?.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase());
+    drive(a) == drive(b)
+}
+
+#[cfg(unix)]
+pub fn same_volume(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // inside an archive: the archive's own drive
+    let device = |p: &Path| p.ancestors().find_map(|p| std::fs::symlink_metadata(p).ok()).map(|m| m.dev());
+    device(a) == device(b)
+}
+
+/// What a job reads and changes, to tell which jobs may run side by side.
+#[derive(Default)]
+pub struct Uses {
+    reads: Vec<PathBuf>,
+    /// what will be gone from where it is
+    removes: Vec<PathBuf>,
+    /// the folder new things appear in
+    into: Option<PathBuf>,
+    /// runs on its own
+    alone: bool,
+}
+
+impl Job {
+    pub fn uses(&self) -> Uses {
+        let mut uses = Uses::default();
+        match self {
+            Job::Copy(from, into) => (uses.reads, uses.into) = (from.clone(), Some(into.clone())),
+            Job::Move(from, into) => (uses.removes, uses.into) = (from.clone(), Some(into.clone())),
+            Job::Trash(paths) => uses.removes = paths.clone(),
+            Job::Undo(_) => uses.alone = true,
+            Job::Extract(wanted, into, _) => (uses.reads, uses.into) = (wanted.iter().map(|w| w.0.clone()).collect(), Some(into.clone())),
+            Job::Compress(from, target) => (uses.reads, uses.into) = (from.clone(), target.parent().map(Path::to_path_buf)),
+            Job::TakeOut(paths, _) => uses.reads = paths.clone(),
+        }
+        uses
+    }
+}
+
+impl Uses {
+    /// Whether one of the two could pull the ground from under the other.
+    pub fn clashes(&self, other: &Uses) -> bool {
+        let over = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        let harms = |a: &Uses, b: &Uses| {
+            // takes away what the other works with, or the folder it works in
+            a.removes.iter().any(|gone| b.reads.iter().chain(&b.removes).any(|p| over(gone, p)) || b.into.as_ref().is_some_and(|into| into.starts_with(gone)))
+                // adds to a folder while the other is reading it through
+                || a.into.as_ref().is_some_and(|into| b.reads.iter().any(|p| into.starts_with(p)))
+        };
+        self.alone || other.alone || harms(self, other) || harms(other, self)
+    }
+}
+
+/// Names that running jobs are about to create, so that no two pick the same one.
+static CLAIMED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// A free name, held for as long as this lives.
+pub struct Claim(PathBuf);
+
+impl std::ops::Deref for Claim {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Ok(mut claimed) = CLAIMED.lock() {
+            if let Some(at) = claimed.iter().position(|p| *p == self.0) {
+                claimed.swap_remove(at);
+            }
+        }
+    }
+}
+
+/// Like `free_name`, and nobody else gets the same answer while the claim is held.
+pub fn claim(dir: &Path, name: &str, is_dir: bool) -> Claim {
+    let mut claimed = CLAIMED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = unused(dir, name, is_dir, |p| claimed.contains(p));
+    claimed.push(path.clone());
+    Claim(path)
 }
 
 pub struct Report {
@@ -56,6 +175,8 @@ pub struct Report {
     /// what of an `Extract` asked for a (different) password
     pub locked: Vec<(PathBuf, String)>,
     pub taken_out: Option<(After, Vec<PathBuf>)>,
+    /// where an `Extract` was putting things
+    pub into: Option<PathBuf>,
 }
 
 pub struct Running {
@@ -78,14 +199,17 @@ pub fn run(job: Job, progress: &Progress) -> Report {
     let mut errors = Vec::new();
     let mut locked = Vec::new();
     let mut taken_out = None;
+    let mut extract_into = None;
     let undo = match job {
         Job::Trash(paths) => {
             let since = std::time::SystemTime::now();
             let mut gone = Vec::new();
+            progress.items.store(paths.len() as u64, Ordering::Relaxed);
             for p in paths {
                 if progress.stopped() {
                     break;
                 }
+                progress.working_on(&p);
                 match trash::delete(&p) {
                     Ok(()) => {
                         progress.files.fetch_add(1, Ordering::Relaxed);
@@ -97,10 +221,14 @@ pub fn run(job: Job, progress: &Progress) -> Report {
             (!gone.is_empty()).then_some(Undo::Trashed(gone, since))
         }
         Job::Copy(sources, into) => {
+            progress.total.store(sources.iter().map(|s| bytes_in(s, progress)).sum(), Ordering::Relaxed);
             let made: Vec<_> = transfer(&sources, &into, false, progress, &mut errors).into_iter().map(|p| p.to).collect();
             (!made.is_empty()).then_some(Undo::Copied(made))
         }
         Job::Move(sources, into) => {
+            // only what goes to another drive has bytes to carry
+            progress.total.store(sources.iter().filter(|s| !same_volume(s, &into)).map(|s| bytes_in(s, progress)).sum(), Ordering::Relaxed);
+            progress.items.store(sources.len() as u64, Ordering::Relaxed);
             // what came out of an archive is still in there too: undo removes it, not moves it back
             let (unpacked, moved): (Vec<_>, Vec<_>) = transfer(&sources, &into, true, progress, &mut errors).into_iter().partition(|p| p.unpacked);
             if !moved.is_empty() {
@@ -111,6 +239,8 @@ pub fn run(job: Job, progress: &Progress) -> Report {
         }
         Job::Extract(wanted, into, password) => {
             let mut made = Vec::new();
+            progress.total.store(wanted.iter().map(|(file, inner)| crate::archive::size(file, inner)).sum(), Ordering::Relaxed);
+            extract_into = Some(into.clone());
             for (file, inner) in wanted {
                 if progress.stopped() {
                     break;
@@ -135,6 +265,7 @@ pub fn run(job: Job, progress: &Progress) -> Report {
         }
         Job::TakeOut(paths, after) => {
             let mut out = Vec::new();
+            progress.total.store(paths.iter().map(|p| bytes_in(p, progress)).sum(), Ordering::Relaxed);
             for p in paths {
                 if progress.stopped() {
                     break;
@@ -149,19 +280,24 @@ pub fn run(job: Job, progress: &Progress) -> Report {
             }
             None
         }
-        Job::Compress(sources, target) => match crate::archive::compress(&sources, &target, progress) {
-            Ok(()) => Some(Undo::Copied(vec![target])),
-            Err(e) => {
-                errors.push(format!("{}: {e}", target.display()));
-                None
+        Job::Compress(sources, target) => {
+            // the name may have gone to another job since it was asked for
+            let name = target.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
+            let target = claim(target.parent().unwrap_or(&target), &name, false);
+            match crate::archive::compress(&sources, &target, progress) {
+                Ok(()) => Some(Undo::Copied(vec![target.to_path_buf()])),
+                Err(e) => {
+                    errors.push(format!("{}: {e}", target.display()));
+                    None
+                }
             }
-        },
+        }
         Job::Undo(undo) => {
             errors = crate::history::apply(undo);
             None
         }
     };
-    Report { errors, undo, locked, taken_out }
+    Report { errors, undo, locked, taken_out, into: extract_into }
 }
 
 /// A file inside an archive as a real file in a temporary folder of its own.
@@ -211,25 +347,37 @@ fn transfer_one(src: &Path, into: &Path, moving: bool, progress: &Progress) -> i
     if moving && src.parent() == Some(into) {
         return Ok(None);
     }
-    let dst = free_name(into, &name.to_string_lossy(), meta.is_dir());
+    let dst = claim(into, &name.to_string_lossy(), meta.is_dir());
     if moving {
         move_to(src, &dst, progress)?;
     } else {
         copy_new(src, &dst, progress)?;
     }
-    Ok(Some((dst, false)))
+    Ok(Some((dst.to_path_buf(), false)))
 }
 
 /// Copies to a place that does not exist yet, leaving nothing behind if it fails.
 fn copy_new(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
-    copy_tree(src, dst, progress).inspect_err(|e| {
-        // what is at `dst` is our own half copy, unless something else got there first
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            return;
-        }
-        let real_dir = std::fs::symlink_metadata(dst).is_ok_and(|m| m.is_dir());
-        let _ = if real_dir { std::fs::remove_dir_all(dst) } else { std::fs::remove_file(dst) };
-    })
+    let meta = std::fs::symlink_metadata(src)?;
+    if !meta.is_dir() {
+        // a single file or link arrives whole or not at all
+        return copy_tree(src, dst, progress);
+    }
+    // fails if something is there, so what is removed below is only ever our own
+    std::fs::create_dir(dst)?;
+    fill(src, dst, progress)
+        .map(|()| crate::copy::folder_times(&meta, dst))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(dst);
+        })
+}
+
+fn fill(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
+    for item in std::fs::read_dir(src)? {
+        let item = item?;
+        copy_tree(&item.path(), &dst.join(item.file_name()), progress)?;
+    }
+    Ok(())
 }
 
 fn move_to(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
@@ -290,10 +438,7 @@ fn copy_tree(src: &Path, dst: &Path, progress: &Progress) -> io::Result<()> {
         progress.files.fetch_add(1, Ordering::Relaxed);
     } else if kind.is_dir() {
         std::fs::create_dir(dst)?;
-        for item in std::fs::read_dir(src)? {
-            let item = item?;
-            copy_tree(&item.path(), &dst.join(item.file_name()), progress)?;
-        }
+        fill(src, dst, progress)?;
         crate::copy::folder_times(&meta, dst);
     } else {
         crate::copy::file(src, dst, progress)?;
@@ -321,8 +466,13 @@ fn copy_link(src: &Path, dst: &Path) -> io::Result<()> {
 
 /// `name` in `dir`, or "name (2)", "name (3)"… if taken.
 pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+    unused(dir, name, is_dir, |_| false)
+}
+
+fn unused(dir: &Path, name: &str, is_dir: bool, held: impl Fn(&PathBuf) -> bool) -> PathBuf {
+    let taken = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok() || held(p);
     let first = dir.join(name);
-    if std::fs::symlink_metadata(&first).is_err() {
+    if !taken(&first) {
         return first;
     }
     let (stem, ext) = match name.rfind('.') {
@@ -331,7 +481,7 @@ pub fn free_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
     };
     (2..)
         .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| std::fs::symlink_metadata(p).is_err())
+        .find(|p| !taken(p))
         .expect("an unused number exists")
 }
 
@@ -377,6 +527,31 @@ mod tests {
             assert_eq!(run(job, &Progress::default()).errors.len(), 1);
         }
         assert!(d.join("a/b").exists() && !d.join("a/b/a").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn jobs_side_by_side() {
+        let path = |p: &str| PathBuf::from(p);
+        let copy = Job::Copy(vec![path("a/big")], path("b")).uses();
+        // more into the same folder, and deleting something else in it, do not get in the way
+        for free in [Job::Copy(vec![path("a/big")], path("b")), Job::Trash(vec![path("b/other")]), Job::Move(vec![path("c/x")], path("b"))] {
+            assert!(!copy.clashes(&free.uses()));
+        }
+        // taking away the source or the target, or adding to what is being read, waits
+        for held in [Job::Move(vec![path("a/big")], path("c")), Job::Trash(vec![path("a")]), Job::Trash(vec![path("b")]), Job::Copy(vec![path("c/x")], path("a/big"))] {
+            assert!(copy.clashes(&held.uses()) && held.uses().clashes(&copy));
+        }
+    }
+
+    #[test]
+    fn a_claimed_name_is_not_given_twice() {
+        let d = scratch("claim");
+        let first = claim(&d, "f.txt", false);
+        let second = claim(&d, "f.txt", false);
+        assert_eq!((&*first, &*second), (d.join("f.txt").as_path(), d.join("f (2).txt").as_path()));
+        drop(first);
+        assert_eq!(&*claim(&d, "f.txt", false), d.join("f.txt").as_path());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

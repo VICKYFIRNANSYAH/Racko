@@ -8,7 +8,7 @@
 //! and everything is unpacked into a fresh staging folder first, so nothing is overwritten.
 
 use crate::fs::Entry;
-use crate::ops::{free_name, Progress};
+use crate::ops::{claim, Progress};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read};
@@ -126,6 +126,31 @@ pub fn list(file: &Path, inner: &str) -> io::Result<Vec<Entry>> {
     Ok(found.into_iter().map(|(name, (dir, size, modified))| Entry { key: name.to_lowercase(), name, dir, size, modified, hidden: false, cloud: 0 }).collect())
 }
 
+/// The bytes that unpacking `wanted` will write; 0 if that cannot be told.
+pub fn size(file: &Path, wanted: &str) -> u64 {
+    items(file).map_or(0, |all| all.iter().filter(|i| !i.dir && place(&i.name, wanted).is_some()).map(|i| i.size).sum())
+}
+
+/// Counts what is read through it, and lets the job be paused or cancelled in the middle of a
+/// big file.
+struct Counted<'a, R> {
+    inner: R,
+    progress: &'a Progress,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.progress.stopped() {
+            return Err(other("cancelled"));
+        }
+        // never more than this between two looks at pause and cancel
+        let most = buffer.len().min(1024 * 1024);
+        let n = self.inner.read(&mut buffer[..most])?;
+        self.progress.bytes.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
 /// Where an entry goes: `None` if it is not wanted. With `wanted` "a/b", "a/b/c" lands at "b/c".
 fn place(name: &str, wanted: &str) -> Option<PathBuf> {
     if wanted.is_empty() {
@@ -147,6 +172,7 @@ fn write(staging: &Path, at: PathBuf, dir: bool, from: &mut dyn Read, progress: 
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    progress.working_on(&target);
     // a second entry of the same name fails instead of replacing the first
     let mut file = File::create_new(target)?;
     let mut buffer = vec![0; 256 * 1024];
@@ -211,9 +237,9 @@ fn unpack_rar(file: &Path, wanted: &str, staging: &Path, password: &str, progres
     let base = if wanted.is_empty() {
         staging.to_path_buf()
     } else {
-        let base = free_name(staging.parent().unwrap_or(staging), ".racko-rar", true);
-        std::fs::create_dir(&base)?;
-        base
+        let base = claim(staging.parent().unwrap_or(staging), ".racko-rar", true);
+        std::fs::create_dir(&*base)?;
+        base.to_path_buf()
     };
     let result = (|| -> io::Result<()> {
         let mut archive = if password.is_empty() { unrar::Archive::new(file).open_for_processing() } else { unrar::Archive::with_password(file, password).open_for_processing() }.map_err(other)?;
@@ -222,6 +248,7 @@ fn unpack_rar(file: &Path, wanted: &str, staging: &Path, password: &str, progres
                 return Err(other("cancelled"));
             }
             let entry = header.entry();
+            progress.working_on(&entry.filename);
             let take = safe(&entry.filename.to_string_lossy()).and_then(|n| place(&n, wanted)).is_some();
             archive = if take {
                 if entry.is_file() {
@@ -270,33 +297,34 @@ fn drop_links(dir: &Path) -> io::Result<()> {
 /// Unpacks `wanted` (a path inside, "" for everything) into the folder `into` and returns what
 /// appeared there. A taken name gets a number.
 pub fn extract(file: &Path, wanted: &str, into: &Path, password: &str, progress: &Progress) -> io::Result<Vec<PathBuf>> {
-    let staging = free_name(into, ".racko-extract", true);
-    std::fs::create_dir(&staging)?;
+    let staging = claim(into, ".racko-extract", true);
+    std::fs::create_dir(&*staging)?;
     let result = unpack(file, wanted, &staging, password, progress).and_then(|()| {
         let mut made = Vec::new();
-        for item in std::fs::read_dir(&staging)? {
+        for item in std::fs::read_dir(&*staging)? {
             let item = item?;
-            let target = free_name(into, &item.file_name().to_string_lossy(), item.file_type()?.is_dir());
-            std::fs::rename(item.path(), &target)?;
-            made.push(target);
+            let target = claim(into, &item.file_name().to_string_lossy(), item.file_type()?.is_dir());
+            // never onto something that has appeared meanwhile
+            crate::copy::put(&item.path(), &target)?;
+            made.push(target.to_path_buf());
         }
         Ok(made)
     });
     // only what this call made is in there
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = std::fs::remove_dir_all(&*staging);
     result
 }
 
 /// Unpacks everything into a new folder named after the archive, and returns that folder.
 pub fn extract_all(file: &Path, into: &Path, password: &str, progress: &Progress) -> io::Result<PathBuf> {
     let name = file.file_stem().map_or_else(|| "archive".into(), |s| s.to_string_lossy().into_owned());
-    let folder = free_name(into, &name, true);
-    std::fs::create_dir(&folder)?;
+    let folder = claim(into, &name, true);
+    std::fs::create_dir(&*folder)?;
     match extract(file, "", &folder, password, progress) {
-        Ok(_) => Ok(folder),
+        Ok(_) => Ok(folder.to_path_buf()),
         Err(e) => {
             // only if still empty
-            let _ = std::fs::remove_dir(&folder);
+            let _ = std::fs::remove_dir(&*folder);
             Err(e)
         }
     }
@@ -325,12 +353,19 @@ fn walk(sources: &[PathBuf]) -> io::Result<Vec<(PathBuf, String, bool)>> {
 /// Packs `sources` into the new file `target` (.zip or .7z).
 pub fn compress(sources: &[PathBuf], target: &Path, progress: &Progress) -> io::Result<()> {
     let list = walk(sources)?;
-    let out = File::create_new(target)?;
+    progress.total.store(list.iter().filter(|l| !l.2).map(|l| std::fs::metadata(&l.0).map_or(0, |m| m.len())).sum(), Ordering::Relaxed);
+    if std::fs::symlink_metadata(target).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "already exists"));
+    }
+    // packed under a name of its own: a half made archive never carries the real one
+    let part = crate::copy::part_for(target);
+    let out = File::create_new(&part)?;
     let result = (|| -> io::Result<()> {
-        let count = |path: &Path| {
-            progress.files.fetch_add(1, Ordering::Relaxed);
-            progress.bytes.fetch_add(std::fs::metadata(path).map_or(0, |m| m.len()), Ordering::Relaxed);
+        let open = |path: &Path| {
+            progress.working_on(path);
+            Ok::<_, io::Error>(Counted { inner: File::open(path)?, progress })
         };
+        let count = || progress.files.fetch_add(1, Ordering::Relaxed);
         if kind(target) == Some(Kind::SevenZ) {
             let mut writer = sevenz_rust2::ArchiveWriter::new(out).map_err(other)?;
             for (path, name, dir) in &list {
@@ -338,8 +373,10 @@ pub fn compress(sources: &[PathBuf], target: &Path, progress: &Progress) -> io::
                     return Err(other("cancelled"));
                 }
                 let entry = sevenz_rust2::ArchiveEntry::from_path(path, name.clone());
-                writer.push_archive_entry(entry, if *dir { None } else { Some(File::open(path)?) }).map_err(other)?;
-                count(path);
+                writer.push_archive_entry(entry, if *dir { None } else { Some(open(path)?) }).map_err(other)?;
+                if !*dir {
+                    count();
+                }
             }
             writer.finish()?;
         } else {
@@ -353,16 +390,17 @@ pub fn compress(sources: &[PathBuf], target: &Path, progress: &Progress) -> io::
                     zip.add_directory(name.as_str(), options).map_err(other)?;
                 } else {
                     zip.start_file(name.as_str(), options).map_err(other)?;
-                    io::copy(&mut File::open(path)?, &mut zip)?;
-                    count(path);
+                    io::copy(&mut open(path)?, &mut zip)?;
+                    count();
                 }
             }
             zip.finish().map_err(other)?;
         }
         Ok(())
-    })();
+    })()
+    .and_then(|()| crate::copy::put(&part, target));
     if result.is_err() {
-        let _ = std::fs::remove_file(target);
+        let _ = std::fs::remove_file(&part);
     }
     result
 }

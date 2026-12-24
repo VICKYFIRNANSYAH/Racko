@@ -13,9 +13,12 @@ By **Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIR
 - A file can be looked up on VirusTotal by its SHA-256: only that fingerprint leaves the machine
 - On Windows: Explorer's right-click menu, a tray icon and OneDrive status
 - Can start when you sign in
-- Copy, cut and paste (also with other programs), drag and drop, undo
+- Copy, cut and paste (also with other programs), drag and drop, undo. Dragging onto another
+  drive copies; hold Shift to move, Ctrl to copy on the same drive
 - Never overwrites: a taken name becomes "name (2)". Delete goes to the Recycle Bin or Trash
-- Copies keep their dates; big copies show progress and can be paused or cancelled
+- Copies keep their dates. Every long job has a card with percentage, speed, time left, pause
+  and cancel, and several jobs run at once; one that would clash with another waits
+- A file gets its name only once it is whole, and closing during a job asks first
 - ZIP and 7z both ways and RAR reading; an archive is browsed like a folder, and one with a
   password can be extracted
 - Search in subfolders or on every drive, with patterns such as `*.pdf;*.jpg`
@@ -42,6 +45,13 @@ By **Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIR
 
 On macOS, use Cmd where this says Ctrl.
 
+## Install on Windows
+
+Run `Racko-<version>-setup.exe`. It installs for your user only, so no administrator is needed,
+and can be removed from Settings > Apps. To build the installer yourself, install
+[Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC installer\racko.iss` after
+`cargo build --release`.
+
 ## Build
 
 You need a recent stable [Rust](https://rustup.rs) and a C++ compiler (for RAR): the Visual
@@ -60,9 +70,13 @@ cargo test
 cargo clippy --all-targets
 ```
 
+The tests in `src/uitest.rs` drive the window with clicks, drags and keys and check the files on
+disk. They open no real window and leave your clipboard and settings alone.
+
 ## Status and known limits
 
-Early. Developed on Windows and Linux; macOS is not tested yet.
+Early. Developed and tried on Windows. Linux and macOS are built and tested by CI, but the
+window has not been tried by hand there yet.
 
 - Opening or copying a file out of a password-protected archive does not ask for the password
   yet: extract the archive first.

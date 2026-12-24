@@ -3,14 +3,16 @@
 
 //! Drawing: title bar with tabs, toolbar, sidebar, file list, path and status bars, dialogs.
 
-use crate::app::{folder_name, Act, App, Dialog};
+use crate::app::{folder_name, Act, App, Dialog, Working};
 use crate::fs::{self, SortBy};
 use crate::i18n::{Lang, T};
 use crate::icons::{self, Icon};
 use crate::media::{self, Content};
 use crate::{extras, ops, theme};
+use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{self, pos2, vec2, Align, Align2, CornerRadius, FontId, Frame, Layout, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
 
 const ROW: f32 = 28.0;
 
@@ -43,6 +45,7 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     });
     let ctx = ui.ctx().clone();
     drag_label(app, &ctx);
+    progress_cards(app, &ctx);
     dialog(app, &ctx);
     settings(app, &ctx);
     resize_edges(&ctx);
@@ -333,18 +336,8 @@ fn status_bar(app: &mut App, ui: &mut Ui) {
             let bytes: u64 = t.entries.iter().filter(|e| !e.dir && t.selected.contains(&e.name)).map(|e| e.size).sum();
             ui.label(format!("· {} {} ({})", t.selected.len(), app.text(T::Selected), fs::size(bytes, decimal)));
         }
-        if let Some(job) = &app.job {
-            use std::sync::atomic::Ordering::Relaxed;
-            ui.add_space(12.0);
+        if app.sizes_busy() {
             ui.add(egui::Spinner::new().size(12.0));
-            ui.label(format!("{} {} · {}", app.text(T::Working), job.progress.files.load(Relaxed), fs::size(job.progress.bytes.load(Relaxed), decimal)));
-            let paused = job.progress.pause.load(Relaxed);
-            if ui.small_button(app.text(if paused { T::Resume } else { T::Pause })).clicked() {
-                job.progress.pause.store(!paused, Relaxed);
-            }
-            if ui.small_button(app.text(T::Cancel)).clicked() {
-                job.progress.cancel.store(true, Relaxed);
-            }
         }
         if let Some(m) = &app.message {
             ui.add_space(12.0);
@@ -355,6 +348,139 @@ fn status_bar(app: &mut App, ui: &mut Ui) {
             if let Some(d) = app.drives.iter().filter(|d| path.starts_with(&d.mount)).max_by_key(|d| d.mount.as_os_str().len()) {
                 ui.label(RichText::new(format!("{} {}", fs::size(d.free, decimal), app.text(T::Free))).color(p.dim));
             }
+        });
+    });
+}
+
+/// How long the job has run before it is shown: quick ones should not flash.
+const CARD_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A bar that shows how far the job is, or, when that is not known, that it is busy.
+fn bar(ui: &mut Ui, done: Option<f32>, moving: bool, p: theme::Palette) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::hover());
+    let round = CornerRadius::same(5);
+    ui.painter().rect_filled(rect, round, p.hover);
+    let time = ui.input(|i| i.time) as f32;
+    let fill = match done {
+        Some(done) => Rect::from_min_size(rect.min, vec2(rect.width() * done.clamp(0.0, 1.0), rect.height())),
+        // a piece that runs from side to side
+        None => {
+            let piece = rect.width() * 0.3;
+            let at = if moving { 0.5 - 0.5 * (time * 2.5).cos() } else { 0.0 };
+            Rect::from_min_size(pos2(rect.left() + (rect.width() - piece) * at, rect.top()), vec2(piece, rect.height()))
+        }
+    };
+    ui.painter().rect_filled(fill, round, if moving { p.accent } else { p.dim });
+    // light running over what is done, so that a slow copy is still seen to live
+    if moving && done.is_some() && fill.width() > 24.0 {
+        let glint = 60.0;
+        let x = fill.left() + (time * 140.0) % (fill.width() + glint) - glint;
+        let shine = Rect::from_min_size(pos2(x, fill.top()), vec2(glint, fill.height())).intersect(fill);
+        if shine.width() > 0.0 {
+            ui.painter().rect_filled(shine, round, egui::Color32::from_white_alpha(70));
+        }
+    }
+}
+
+fn duration(seconds: u64) -> String {
+    if seconds >= 3600 {
+        format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+/// What is being copied, moved or packed, one card for each job: how far, how fast, and the way
+/// to stop it.
+fn progress_cards(app: &App, ctx: &egui::Context) {
+    let shown: Vec<&Working> = app.jobs.iter().filter(|w| w.meter.started.elapsed() >= CARD_DELAY || w.run.progress.pause.load(Relaxed)).collect();
+    if shown.is_empty() {
+        return;
+    }
+    let waiting = app.queue.len();
+    egui::Area::new(egui::Id::unique("progress")).order(egui::Order::Foreground).anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -40.0)).show(ctx, |ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        for (i, working) in shown.iter().enumerate() {
+            let waiting = if i + 1 == shown.len() { waiting } else { 0 };
+            ui.push_id(i, |ui| job_card(app, ui, working, waiting));
+        }
+    });
+    if shown.iter().any(|w| !w.run.progress.pause.load(Relaxed)) {
+        ctx.request_repaint();
+    }
+}
+
+fn job_card(app: &App, ui: &mut Ui, working: &Working, waiting: usize) {
+    let progress = &working.run.progress;
+    let meter = &working.meter;
+    let paused = progress.pause.load(Relaxed);
+    let p = app.palette;
+    let decimal = app.config.lang.decimal();
+    let cancelled = progress.cancel.load(Relaxed);
+    let (bytes, total) = (progress.bytes.load(Relaxed), progress.total.load(Relaxed));
+    let (files, items) = (progress.files.load(Relaxed), progress.items.load(Relaxed));
+    let done = if total > 0 {
+        Some(bytes as f32 / total as f32)
+    } else {
+        (items > 1).then(|| files as f32 / items as f32)
+    };
+    let what = if cancelled {
+        app.text(T::Cancelling).to_string()
+    } else {
+        let what = app.text(meter.what);
+        match &meter.place {
+            Some(place) => format!("{what} → {place}"),
+            None => what.to_string(),
+        }
+    };
+    let mut facts = Vec::new();
+    if paused {
+        facts.push(app.text(T::Paused).to_string());
+    }
+    if total > 0 {
+        facts.push(format!("{} / {}", fs::size(bytes.min(total), decimal), fs::size(total, decimal)));
+    } else if items > 1 {
+        facts.push(format!("{} / {items}", files.min(items)));
+    } else if bytes > 0 {
+        facts.push(fs::size(bytes, decimal));
+    }
+    if meter.speed >= 1.0 && !paused {
+        facts.push(format!("{}/s", fs::size(meter.speed as u64, decimal)));
+        if total > bytes {
+            facts.push(format!("{} {}", duration(((total - bytes) as f64 / meter.speed).ceil() as u64), app.text(T::TimeLeft)));
+        }
+    }
+    let current = progress.current.lock().map(|c| c.clone()).unwrap_or_default();
+    Frame::popup(&ui.ctx().global_style()).inner_margin(Margin::same(14)).corner_radius(CornerRadius::same(10)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.set_width(360.0);
+        ui.horizontal(|ui| {
+            if !paused {
+                ui.add(egui::Spinner::new().size(14.0).color(p.accent));
+            }
+            ui.add(egui::Label::new(RichText::new(what).strong()).truncate());
+            if let Some(done) = done {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{}%", (done.clamp(0.0, 1.0) * 100.0) as u8)).strong()));
+            }
+        });
+        if !current.is_empty() {
+            ui.add(egui::Label::new(RichText::new(current).size(12.0).color(p.dim)).truncate());
+        }
+        ui.add_space(2.0);
+        bar(ui, done, !paused, p);
+        ui.add(egui::Label::new(RichText::new(facts.join(" · ")).size(12.0).color(p.dim)).truncate());
+        ui.horizontal(|ui| {
+            if waiting > 0 {
+                ui.label(RichText::new(format!("+{waiting} {}", app.text(T::Waiting))).size(12.0).color(p.dim));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!cancelled, egui::Button::new(app.text(T::Cancel))).clicked() {
+                    progress.cancel.store(true, Relaxed);
+                }
+                if ui.add_enabled(!cancelled, egui::Button::new(app.text(if paused { T::Resume } else { T::Pause }))).clicked() {
+                    progress.pause.store(!paused, Relaxed);
+                }
+            });
         });
     });
 }
@@ -502,16 +628,23 @@ fn nothing_to_show(app: &mut App, ui: &mut Ui) -> bool {
     if !t.view.is_empty() {
         return false;
     }
-    let message = if t.loading() { app.text(T::Loading).to_string() } else { t.error.clone().unwrap_or_else(|| app.text(T::Empty).to_string()) };
+    let loading = t.loading();
+    let message = if loading { app.text(T::Loading).to_string() } else { t.error.clone().unwrap_or_else(|| app.text(T::Empty).to_string()) };
     let rest = ui.available_rect_before_wrap();
+    if loading {
+        let at = Rect::from_center_size(pos2(rest.center().x, rest.top() + 30.0), vec2(22.0, 22.0));
+        ui.put(at, egui::Spinner::new().size(22.0).color(app.palette.accent));
+    }
     let blank = ui.interact(rest, ui.scope_id().with("blank"), Sense::click());
     blank.context_menu(|ui| background_menu(app, ui));
     ui.painter().text(pos2(rest.center().x, rest.top() + 60.0), Align2::CENTER_CENTER, message, FontId::proportional(14.0), app.palette.dim);
     true
 }
 
-fn blank_space(app: &mut App, ui: &mut Ui) {
-    let rest = ui.available_rect_before_wrap();
+/// The room under the last row: a click there clears the selection and has the folder's menu.
+fn blank_space<R>(app: &mut App, ui: &mut Ui, list: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let view = list.inner_rect;
+    let rest = view.with_min_y((view.top() + list.content_size.y - list.state.clamped_offset().y).max(view.top()));
     if rest.height() > 1.0 {
         let blank = ui.interact(rest, ui.scope_id().with("blank"), Sense::click());
         if blank.clicked() {
@@ -585,8 +718,8 @@ fn grid(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
-        blank_space(app, ui);
     });
+    blank_space(app, ui, &out);
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(&key), out.state.clamped_offset().y));
 }
 
@@ -744,8 +877,8 @@ fn list(app: &mut App, ui: &mut Ui) {
             text(ui, rect, pos2(modified_x + 8.0, y), Align2::LEFT_CENTER, &fs::date(e.modified), 12.5, p.dim);
             item_input(app, ui, resp, rect, row);
         }
-        blank_space(app, ui);
     });
+    blank_space(app, ui, &out);
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(&key), out.state.clamped_offset().y));
 }
 
@@ -807,15 +940,31 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
     let mut password = None;
     let lang = app.config.lang;
     let error = app.dialog_error;
+    let (yes, no) = match open {
+        Dialog::Closing => (T::StopAndClose, T::KeepGoing),
+        _ => (T::Ok, T::Cancel),
+    };
     let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
         ui.set_width(340.0);
+        // a file keeps its extension when its name is typed over, as in Explorer
+        let file = matches!(&open, Dialog::Rename(from, _) if !from.is_dir());
         match &mut open {
+            Dialog::Closing => {
+                ui.label(T::CloseBusy.get(lang));
+            }
             Dialog::NewFolder(name) | Dialog::Rename(_, name) => {
-                let field = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                let dot = name.rfind('.').filter(|&dot| file && dot > 0).unwrap_or(name.len());
+                let chosen = name[..dot].chars().count();
+                let id = egui::Id::unique("name-field");
+                let out = egui::TextEdit::singleline(name).id(id).desired_width(f32::INFINITY).show(ui);
+                let field = out.response;
                 if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     confirm = true;
                 } else if !field.has_focus() {
                     field.request_focus();
+                    let mut state = out.state;
+                    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(chosen))));
+                    state.store(ui.ctx(), id);
                 }
             }
             Dialog::Compress(name, _, seven) => {
@@ -854,8 +1003,8 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
         }
         ui.add_space(8.0);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            cancel |= ui.button(T::Cancel.get(lang)).clicked();
-            confirm |= ui.button(T::Ok.get(lang)).clicked();
+            cancel |= ui.button(no.get(lang)).clicked();
+            confirm |= ui.button(yes.get(lang)).clicked();
         });
     });
     if cancel || modal.should_close() {
@@ -869,6 +1018,10 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
     app.dialog_error = None;
     let folder = app.tab().path.clone();
     let result: Result<(), Option<T>> = match &open {
+        Dialog::Closing => {
+            app.stop_and_close();
+            Ok(())
+        }
         Dialog::Trash(paths) => {
             app.start_job(ops::Job::Trash(paths.clone()), ctx);
             Ok(())
@@ -1096,7 +1249,7 @@ fn tools(app: &mut App, ui: &mut Ui) {
             app.cleaner.found.iter_mut().for_each(|f| f.1 = true);
         }
         let label = format!("{} ({}, {})", app.text(T::Delete), chosen.len(), fs::size(bytes, decimal));
-        if ui.add_enabled(!chosen.is_empty() && app.job.is_none(), egui::Button::new(label)).clicked() {
+        if ui.add_enabled(!chosen.is_empty() && !app.busy(), egui::Button::new(label)).clicked() {
             app.dialog = Some(Dialog::Trash(chosen.clone()));
         }
     });

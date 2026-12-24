@@ -9,7 +9,7 @@ use crate::i18n::T;
 use crate::history::Undo;
 use crate::{archive, clean, extras, media, ops, search, theme, treemap, watch, Args};
 use eframe::egui::{self, Key, Modifiers};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -101,11 +101,81 @@ pub enum Dialog {
     /// the item with its full path (search results lie in other folders), new name
     Rename(PathBuf, String),
     Trash(Vec<PathBuf>),
+    /// asked before the window closes on unfinished work
+    Closing,
     /// name of the new archive, what goes in, "7z" instead of zip
     Compress(String, Vec<PathBuf>, bool),
     /// password, what to unpack, into
     Password(String, Vec<(PathBuf, String)>, PathBuf),
 }
+
+/// The running job as the progress card shows it.
+pub struct Meter {
+    /// what is being done, and where to
+    pub what: T,
+    pub place: Option<String>,
+    pub started: Instant,
+    /// bytes a second, smoothed
+    pub speed: f64,
+    seen: (Instant, u64),
+}
+
+impl Meter {
+    fn new(job: &ops::Job) -> Meter {
+        let (what, place) = match job {
+            ops::Job::Copy(_, into) => (T::Copying, Some(folder_name(into))),
+            ops::Job::Move(_, into) => (T::Moving, Some(folder_name(into))),
+            ops::Job::Trash(_) => (T::Deleting, None),
+            ops::Job::Undo(_) => (T::Undoing, None),
+            ops::Job::Extract(_, into, _) => (T::Extracting, Some(folder_name(into))),
+            ops::Job::TakeOut(..) => (T::Extracting, None),
+            ops::Job::Compress(_, target) => (T::Compressing, Some(folder_name(target))),
+        };
+        let now = Instant::now();
+        Meter { what, place, started: now, speed: 0.0, seen: (now, 0) }
+    }
+
+    pub fn measure(&mut self, bytes: u64, paused: bool) {
+        let now = Instant::now();
+        let seconds = now.duration_since(self.seen.0).as_secs_f64();
+        if paused {
+            self.seen = (now, bytes);
+            self.speed = 0.0;
+        } else if seconds >= 0.5 {
+            let fresh = bytes.saturating_sub(self.seen.1) as f64 / seconds;
+            self.speed = if self.speed == 0.0 { fresh } else { self.speed * 0.7 + fresh * 0.3 };
+            self.seen = (now, bytes);
+        }
+    }
+}
+
+// tests keep what is copied to themselves, and leave the clipboard of whoever runs them alone
+thread_local!(static TEST_CLIPBOARD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) });
+
+fn clipboard_put(paths: &[PathBuf]) -> Result<(), String> {
+    if cfg!(test) {
+        TEST_CLIPBOARD.with(|c| *c.borrow_mut() = paths.to_vec());
+        return Ok(());
+    }
+    arboard::Clipboard::new().and_then(|mut c| c.set().file_list(paths)).map_err(|e| e.to_string())
+}
+
+fn clipboard_files() -> Vec<PathBuf> {
+    if cfg!(test) {
+        return TEST_CLIPBOARD.with(|c| c.borrow().clone());
+    }
+    arboard::Clipboard::new().and_then(|mut c| c.get().file_list()).unwrap_or_default()
+}
+
+/// A job on its way.
+pub struct Working {
+    pub run: ops::Running,
+    pub meter: Meter,
+    uses: ops::Uses,
+}
+
+/// More than this at once only slows the disk down.
+const AT_ONCE: usize = 4;
 
 #[derive(Default)]
 pub struct Cleaner {
@@ -175,7 +245,19 @@ pub struct App {
     drives_in: Option<Receiver<Vec<Drive>>>,
     pub places: Vec<(T, crate::icons::Icon, PathBuf)>,
     pub clip: Option<Clip>,
-    pub job: Option<ops::Running>,
+    pub jobs: Vec<Working>,
+    /// what waits because it would get in the way of a running job
+    pub queue: VecDeque<ops::Job>,
+    /// locked archives still to be asked about: what, and into where
+    locked: VecDeque<(Vec<(PathBuf, String)>, PathBuf)>,
+    /// the window closes as soon as the work has stopped
+    pub closing: bool,
+    /// a press of V that arrived as a key, so it was not a paste
+    v_pressed: bool,
+    sized: bool,
+    /// what a test would have had another program open
+    #[cfg(test)]
+    opened: Vec<PathBuf>,
     history: Vec<Undo>,
     watcher: watch::Watcher,
     pub media: media::Media,
@@ -199,8 +281,6 @@ pub struct App {
     quit: Arc<AtomicBool>,
     /// the disk map on screen instead of the list
     pub map: Option<treemap::Map>,
-    /// where the running extraction puts things, in case it has to be tried with a password
-    unpacking: Option<PathBuf>,
     /// files being dragged inside the window, and the folder under the pointer
     pub dragging: Vec<PathBuf>,
     pub drop_on: Option<PathBuf>,
@@ -217,6 +297,8 @@ pub struct App {
     pub palette: theme::Palette,
     was_focused: bool,
     screenshot: Option<(PathBuf, Instant)>,
+    /// taking a picture or being tested: the settings are left as they are
+    keep_settings: bool,
 }
 
 fn drives(ctx: egui::Context) -> Receiver<Vec<Drive>> {
@@ -248,8 +330,22 @@ fn drives(ctx: egui::Context) -> Receiver<Vec<Drive>> {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> App {
-        theme::load_font(&cc.egui_ctx);
-        let saved = Config::load();
+        #[allow(unused_mut)]
+        let mut app = App::create(&cc.egui_ctx, args);
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
+                app.window = Some(crate::win::Window(h.hwnd.get()));
+            }
+        }
+        app
+    }
+
+    fn create(ctx: &egui::Context, args: Args) -> App {
+        theme::load_font(ctx);
+        // tests neither read nor write the settings of whoever runs them
+        let saved = if cfg!(test) { Config::default() } else { Config::load() };
         let mut config = if args.screenshot.is_some() { Config::default() } else { saved.clone() };
         config.lang = args.lang.unwrap_or(config.lang);
         config.theme = args.theme.unwrap_or(config.theme);
@@ -284,13 +380,20 @@ impl App {
             tabs,
             active,
             drives: Vec::new(),
-            drives_in: Some(drives(cc.egui_ctx.clone())),
+            drives_in: Some(drives(ctx.clone())),
             places,
             clip: None,
-            job: None,
+            jobs: Vec::new(),
+            queue: VecDeque::new(),
+            locked: VecDeque::new(),
+            closing: false,
+            v_pressed: false,
+            sized: false,
+            #[cfg(test)]
+            opened: Vec::new(),
             history: Vec::new(),
-            watcher: watch::Watcher::new(cc.egui_ctx.clone()),
-            media: media::Media::new(cc.egui_ctx.clone()),
+            watcher: watch::Watcher::new(ctx.clone()),
+            media: media::Media::new(ctx.clone()),
             per_row: 1,
             split: None,
             tree: HashMap::new(),
@@ -300,19 +403,12 @@ impl App {
             at_login: extras::starts_at_login(),
             hashing: None,
             #[cfg(windows)]
-            window: {
-                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                match cc.window_handle().map(|h| h.as_raw()) {
-                    Ok(RawWindowHandle::Win32(h)) => Some(crate::win::Window(h.hwnd.get())),
-                    _ => None,
-                }
-            },
+            window: None,
             #[cfg(windows)]
             tray: None,
             #[cfg(windows)]
             quit: Arc::default(),
             map: None,
-            unpacking: None,
             dragging: Vec::new(),
             drop_on: None,
             message: None,
@@ -325,13 +421,14 @@ impl App {
             focus_search: false,
             acts: Vec::new(),
             was_focused: true,
+            keep_settings: cfg!(test) || args.screenshot.is_some(),
             screenshot: args.screenshot.map(|p| (p, Instant::now() + Duration::from_secs(3))),
         };
-        cc.egui_ctx.set_zoom_factor(f32::from(app.config.zoom) / 100.0);
+        ctx.set_zoom_factor(f32::from(app.config.zoom) / 100.0);
         app.config.pinned = app.config.pinned.min(app.tabs.len());
-        app.load(app.active, &cc.egui_ctx);
+        app.load(app.active, ctx);
         if app.config.split {
-            app.open_split(&cc.egui_ctx);
+            app.open_split(ctx);
         }
         app
     }
@@ -348,11 +445,11 @@ impl App {
 
     /// Puts the tray icon up or takes it down, and turns closing into hiding while it is up.
     #[cfg(windows)]
-    fn keep_in_tray(&mut self, ctx: &egui::Context) {
-        let Some(window) = self.window else { return };
+    fn keep_in_tray(&mut self, ctx: &egui::Context) -> bool {
+        let Some(window) = self.window else { return false };
         if !self.config.tray {
             self.tray = None;
-            return;
+            return false;
         }
         if self.tray.is_none() {
             match crate::win::tray(window, self.quit.clone(), ctx.clone(), self.text(T::Open), self.text(T::Quit)) {
@@ -366,6 +463,59 @@ impl App {
         if ctx.input(|i| i.viewport().close_requested()) && self.tray.is_some() && !self.quit.load(Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             window.hide();
+            return true;
+        }
+        false
+    }
+
+    /// Folder sizes are still being added up.
+    pub fn sizes_busy(&self) -> bool {
+        self.sizes_in.is_some()
+    }
+
+    pub fn busy(&self) -> bool {
+        !self.jobs.is_empty() || !self.queue.is_empty()
+    }
+
+    /// Closing in the middle of the work would cut a file off: ask first.
+    fn guard_close(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.busy() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Closing);
+            self.dialog_error = None;
+            self.settings_open = false;
+        }
+        if self.closing && !self.busy() {
+            self.closing = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Stops everything, then closes.
+    pub fn stop_and_close(&mut self) {
+        self.queue.clear();
+        self.locked.clear();
+        for working in &self.jobs {
+            working.run.progress.cancel.store(true, Ordering::Relaxed);
+        }
+        self.closing = true;
+    }
+
+    /// A smaller window on a screen that the usual size would not fit.
+    fn fit_screen(&mut self, ctx: &egui::Context) {
+        if self.sized {
+            return;
+        }
+        let Some(screen) = ctx.input(|i| i.viewport().monitor_size) else { return };
+        self.sized = true;
+        // room for the task bar or dock
+        let most = egui::vec2(screen.x - 40.0, screen.y - 100.0);
+        let usual = egui::vec2(1180.0, 720.0);
+        if usual.x > most.x || usual.y > most.y {
+            let size = usual.min(most);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            let at = egui::pos2((screen.x - size.x) / 2.0, ((screen.y - 60.0 - size.y) / 2.0).max(0.0));
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
         }
     }
 
@@ -488,23 +638,46 @@ impl App {
             self.drives = d;
             self.drives_in = None;
         }
-        if let Some(report) = self.job.as_ref().and_then(|j| j.done.try_recv().ok()) {
-            self.job = None;
-            let errors = report.errors;
-            self.history.extend(report.undo);
-            // a locked archive asks for its password; only what stayed locked is tried again
-            if let Some(into) = self.unpacking.take().filter(|_| !report.locked.is_empty()) {
-                self.dialog = Some(Dialog::Password(String::new(), report.locked, into));
+        let mut reports = Vec::new();
+        let mut i = 0;
+        while i < self.jobs.len() {
+            match self.jobs[i].run.done.try_recv() {
+                Ok(report) => {
+                    self.jobs.remove(i);
+                    reports.push(report);
+                }
+                Err(_) => i += 1,
+            }
+        }
+        if !reports.is_empty() {
+            let mut errors = Vec::new();
+            for report in reports {
+                errors.extend(report.errors);
+                self.history.extend(report.undo);
+                // a locked archive asks for its password; only what stayed locked is tried again
+                if let Some(into) = report.into.filter(|_| !report.locked.is_empty() && !self.closing) {
+                    self.locked.push_back((report.locked, into));
+                }
+                match report.taken_out {
+                    Some((ops::After::Open, paths)) => paths.into_iter().for_each(|p| self.open(p)),
+                    Some((ops::After::Clipboard, paths)) => self.set_clipboard(paths, false),
+                    None => {}
+                }
             }
             // what the cleaner was told to remove leaves its list only once it is really gone
             self.cleaner.found.retain(|f| f.0.path.exists());
-            self.message = errors.first().map(|first| if errors.len() > 1 { format!("{first} (+{})", errors.len() - 1) } else { first.clone() });
+            // a job that went well leaves the complaint of another on screen
+            if let Some(first) = errors.first() {
+                self.message = Some(if errors.len() > 1 { format!("{first} (+{})", errors.len() - 1) } else { first.clone() });
+            }
             self.reload(ctx);
             self.drives_in = Some(drives(ctx.clone()));
-            match report.taken_out {
-                Some((ops::After::Open, paths)) => paths.into_iter().for_each(|p| self.open(p)),
-                Some((ops::After::Clipboard, paths)) => self.set_clipboard(paths, false),
-                None => {}
+            self.pump(ctx);
+        }
+        // one question at a time
+        if self.dialog.is_none() {
+            if let Some((what, into)) = self.locked.pop_front() {
+                self.dialog = Some(Dialog::Password(String::new(), what, into));
             }
         }
         if let Some(found) = self.cleaner.scanning.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -565,29 +738,50 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        #[cfg(test)]
+        self.opened.push(path.clone());
+        if cfg!(test) {
+            return;
+        }
         if let Err(e) = open::that_detached(path) {
             self.message = Some(e.to_string());
         }
     }
 
     fn set_clipboard(&mut self, paths: Vec<PathBuf>, cut: bool) {
-        if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&paths)) {
-            self.message = Some(e.to_string());
+        if let Err(e) = clipboard_put(&paths) {
+            self.message = Some(e);
         }
         self.clip = Some(Clip { paths, cut });
     }
 
     pub fn unpack(&mut self, what: Vec<(PathBuf, String)>, into: PathBuf, password: String, ctx: &egui::Context) {
-        if self.job.is_none() {
-            self.unpacking = Some(into.clone());
-            self.start_job(ops::Job::Extract(what, into, password), ctx);
-        }
+        self.start_job(ops::Job::Extract(what, into, password), ctx);
     }
 
+    /// Runs the job now, or once it no longer gets in the way of another.
     pub fn start_job(&mut self, job: ops::Job, ctx: &egui::Context) {
-        let ctx = ctx.clone();
         self.message = None;
-        self.job = Some(ops::start(job, move || ctx.request_repaint()));
+        self.queue.push_back(job);
+        self.pump(ctx);
+    }
+
+    /// Starts every waiting job that may run. One never overtakes another that it clashes with.
+    fn pump(&mut self, ctx: &egui::Context) {
+        let mut held = Vec::new();
+        for job in std::mem::take(&mut self.queue) {
+            let uses = job.uses();
+            let free = self.jobs.len() < AT_ONCE && !self.jobs.iter().map(|w| &w.uses).chain(&held).any(|other| uses.clashes(other));
+            if free {
+                let ctx = ctx.clone();
+                let meter = Meter::new(&job);
+                let run = ops::start(job, move || ctx.request_repaint());
+                self.jobs.push(Working { run, meter, uses });
+            } else {
+                held.push(uses);
+                self.queue.push_back(job);
+            }
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -603,14 +797,14 @@ impl App {
         if !self.dragging.is_empty() && !ctx.input(|i| i.pointer.any_down()) {
             let paths = std::mem::take(&mut self.dragging);
             if let Some(into) = self.drop_on.take().filter(|d| !paths.contains(d)) {
-                if self.job.is_none() {
-                    let copy = ctx.input(|i| i.modifiers.command);
-                    self.start_job(if copy { ops::Job::Copy(paths, into) } else { ops::Job::Move(paths, into) }, ctx);
-                }
+                // as in Explorer: onto another drive a drag copies, unless Shift says move
+                let (ctrl, shift) = ctx.input(|i| (i.modifiers.command, i.modifiers.shift));
+                let copy = ctrl || (!shift && !ops::same_volume(&paths[0], &into));
+                self.start_job(if copy { ops::Job::Copy(paths, into) } else { ops::Job::Move(paths, into) }, ctx);
             }
         }
         let incoming: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| p.exists()).collect());
-        if !incoming.is_empty() && self.job.is_none() {
+        if !incoming.is_empty() {
             let into = self.tab().path.clone();
             self.start_job(ops::Job::Copy(incoming, into), ctx);
         }
@@ -692,7 +886,7 @@ impl App {
                     }
                     if path.exists() {
                         self.open(path);
-                    } else if self.job.is_none() && archive::split(&path).is_some() {
+                    } else if archive::split(&path).is_some() {
                         // inside an archive the file has to come out first
                         self.start_job(ops::Job::TakeOut(vec![path], ops::After::Open), ctx);
                     }
@@ -705,16 +899,16 @@ impl App {
                 if paths.is_empty() {
                 } else if !inside {
                     self.set_clipboard(paths, matches!(act, Act::Cut));
-                } else if self.job.is_none() {
+                } else {
                     // nothing can be cut out of an archive: it becomes a copy
                     self.start_job(ops::Job::TakeOut(paths, ops::After::Clipboard), ctx);
                 }
             }
             Act::Paste => {
-                if self.job.is_none() && !self.read_only() {
+                if !self.read_only() {
                     let into = self.tab().path.clone();
                     // what is on the system clipboard wins: another program may have copied since
-                    let paths = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()).unwrap_or_default();
+                    let paths = clipboard_files();
                     if !paths.is_empty() {
                         let cut = self.clip.as_ref().is_some_and(|c| c.cut && c.paths == paths);
                         if cut {
@@ -725,10 +919,11 @@ impl App {
                 }
             }
             Act::Undo => {
-                if self.job.is_none() {
-                    if let Some(undo) = self.history.pop() {
-                        self.start_job(ops::Job::Undo(undo), ctx);
-                    }
+                // taking back waits its turn: the running job is not in the history yet
+                if self.busy() {
+                    self.message = Some(self.text(T::Busy).to_string());
+                } else if let Some(undo) = self.history.pop() {
+                    self.start_job(ops::Job::Undo(undo), ctx);
                 }
             }
             Act::Rename => {
@@ -738,7 +933,7 @@ impl App {
             }
             Act::Trash => {
                 let paths = self.selected_paths();
-                if !paths.is_empty() && self.job.is_none() && !self.read_only() {
+                if !paths.is_empty() && !self.read_only() {
                     self.dialog = Some(Dialog::Trash(paths));
                 }
             }
@@ -858,7 +1053,7 @@ impl App {
             }
             Act::Compress => {
                 let paths = self.selected_paths();
-                if let Some(first) = paths.first().filter(|_| self.job.is_none() && !self.read_only()) {
+                if let Some(first) = paths.first().filter(|_| !self.read_only()) {
                     let name = first.file_stem().map_or_else(|| "archive".into(), |s| s.to_string_lossy().into_owned());
                     self.dialog = Some(Dialog::Compress(name, paths, false));
                 }
@@ -905,6 +1100,20 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        // egui swallows the press of Ctrl+V when the clipboard holds files and no text, but the
+        // release still arrives. A release with no press before it is that paste, also when Ctrl
+        // was let go first.
+        let mut pasted = false;
+        for event in ctx.input(|i| i.events.clone()) {
+            if let egui::Event::Key { key: Key::V, pressed, modifiers, .. } = event {
+                if pressed {
+                    self.v_pressed = true;
+                } else {
+                    pasted |= modifiers.command || !self.v_pressed;
+                    self.v_pressed = false;
+                }
+            }
+        }
         // a dialog or a text box keeps the keys to itself
         if self.dialog.is_some() || self.settings_open || ctx.egui_wants_keyboard_input() {
             return;
@@ -927,11 +1136,11 @@ impl App {
             match event {
                 egui::Event::Copy => self.acts.push(Act::Copy),
                 egui::Event::Cut => self.acts.push(Act::Cut),
-                // egui swallows the press of Ctrl+V when the clipboard holds files and no text,
-                // but the release still arrives
-                egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command => self.acts.push(Act::Paste),
                 _ => {}
             }
+        }
+        if pasted {
+            self.acts.push(Act::Paste);
         }
         if pressed(cmd, Key::Z) {
             self.acts.push(Act::Undo);
@@ -1026,17 +1235,27 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+impl App {
+    /// What happens before drawing, also while the window is hidden.
+    fn step(&mut self, ctx: &egui::Context) {
         self.receive(ctx);
         #[cfg(windows)]
-        self.keep_in_tray(ctx);
+        let hidden = self.keep_in_tray(ctx);
+        #[cfg(not(windows))]
+        let hidden = false;
+        if !hidden {
+            self.guard_close(ctx);
+        }
+        self.fit_screen(ctx);
+        for Working { run, meter, .. } in &mut self.jobs {
+            meter.measure(run.progress.bytes.load(Ordering::Relaxed), run.progress.pause.load(Ordering::Relaxed));
+        }
         self.media.receive(ctx);
         // Ctrl with + - 0 is egui's own zoom
         self.config.zoom = (ctx.zoom_factor() * 100.0).round() as u16;
         // other programs may have changed the folder while the window was away
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
-        if focused && !self.was_focused && self.job.is_none() {
+        if focused && !self.was_focused && self.jobs.is_empty() {
             self.load(self.active, ctx);
         }
         self.was_focused = focused;
@@ -1046,16 +1265,16 @@ impl eframe::App for App {
             Some(o) => self.watcher.follow(&[&shown, o]),
             None => self.watcher.follow(&[&shown]),
         }
-        if self.watcher.changed() && self.job.is_none() {
+        if self.watcher.changed() && self.jobs.is_empty() {
             self.reload(ctx);
         }
-        if self.job.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(200));
+        if !self.jobs.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         self.shoot(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let system_dark = ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Dark);
         self.palette = theme::pick(self.config.theme, system_dark);
@@ -1070,10 +1289,20 @@ impl eframe::App for App {
         self.config.tabs = self.tabs.iter().map(|t| t.path.clone()).collect();
         self.config.active = self.active;
         // saved when something changed and no button is held (not on every step of a slider)
-        if self.screenshot.is_none() && self.config != self.saved && !ctx.input(|i| i.pointer.any_down()) {
+        if !self.keep_settings && self.config != self.saved && !ctx.input(|i| i.pointer.any_down()) {
             self.config.save();
             self.saved = self.config.clone();
         }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.step(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.frame(ui);
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
@@ -1081,9 +1310,18 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
+        // solid unless asked for: the hair lines between panels would show the desktop
+        if self.config.transparency == 0 {
+            self.palette.bg.to_normalized_gamma_f32()
+        } else {
+            [0.0; 4]
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "uitest.rs"]
+mod uitest;
 
 #[cfg(test)]
 mod tests {
