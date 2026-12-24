@@ -11,6 +11,8 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/releases/latest"><img src="https://img.shields.io/github/v/release/VICKYFIRNANSYAH/Racko?color=a4471f" alt="Latest release"></a>
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/releases"><img src="https://img.shields.io/github/downloads/VICKYFIRNANSYAH/Racko/total?color=a4471f" alt="Total downloads"></a>
   <a href="https://github.com/VICKYFIRNANSYAH/Racko/actions/workflows/ci.yml"><img src="https://github.com/VICKYFIRNANSYAH/Racko/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
   <a href="#download"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-a4471f" alt="Platforms: Windows, Linux and macOS"></a>
   <a href="#build-from-source"><img src="https://img.shields.io/badge/built%20with-Rust-a4471f?logo=rust&logoColor=white" alt="Built with Rust"></a>
