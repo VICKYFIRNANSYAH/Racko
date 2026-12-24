@@ -12,6 +12,9 @@
 
 <p align="center">
   <a href="https://github.com/VICKYFIRNANSYAH/Racko/actions/workflows/ci.yml"><img src="https://github.com/VICKYFIRNANSYAH/Racko/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="#download"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-a4471f" alt="Platforms: Windows, Linux and macOS"></a>
+  <a href="#build-from-source"><img src="https://img.shields.io/badge/built%20with-Rust-a4471f?logo=rust&logoColor=white" alt="Built with Rust"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-a4471f" alt="License: GPL-3.0"></a>
 </p>
 
 ## Download
