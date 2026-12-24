@@ -1,6 +1,6 @@
 # Catatan uji Racko 0.3.0
 
-Keadaan di Windows per 24 Desember 2026, sebagai bekal sebelum diuji di Linux.
+Keadaan per 25 Desember 2026, setelah rilis v0.3.0.
 
 ## Lingkungan yang dipakai
 
@@ -9,7 +9,7 @@ Keadaan di Windows per 24 Desember 2026, sebagai bekal sebelum diuji di Linux.
 
 ## Yang sudah diuji di Windows
 
-`cargo test` menjalankan 51 tes, semuanya lulus. Di antaranya ada tes di `src/uitest.rs` yang
+Di GitHub, `cargo test` lulus di ketiga sistem: Windows 54 tes, Linux 56, macOS 56. Di antaranya ada tes di `src/uitest.rs` yang
 menjalankan jendela Racko dari dalam: mengklik teks di layar, menyeret, menekan tombol, lalu
 memeriksa isi file di disk. Tes ini tidak membuka jendela asli dan tidak menyentuh clipboard atau
 pengaturan.
@@ -31,7 +31,8 @@ pengaturan.
 
 Dilihat lewat foto jendela asli: tampilan utama, tampilan terbagi, Pengaturan, dan kartu progres.
 
-Installer `Racko-0.3.0-setup.exe` sudah dicoba: pasang tanpa administrator ke folder uji, muncul di
+Installer dari halaman rilis, `Racko-windows-x64-setup.exe`, sudah diunduh, sidik jari SHA-256-nya
+cocok dengan yang dicatat GitHub, lalu dicoba: pasang tanpa administrator ke folder uji, muncul di
 Start Menu dan daftar Apps, aplikasinya jalan dari folder itu, lalu dihapus sampai bersih.
 Pengaturan pengguna sengaja tidak ikut dihapus.
 
@@ -57,24 +58,20 @@ Perlu dicoba dengan tangan:
 - flashdisk, drive jaringan, dan file OneDrive yang hanya ada di cloud
 - membuka halaman VirusTotal di browser
 
-## Yang perlu diperiksa di Linux
+## Linux
 
-Kode terbaru **belum pernah di-compile atau dijalankan di Linux**. CI di GitHub (Ubuntu) baru
-memeriksanya setelah perubahan ini di-push.
+Sudah dicoba dengan tangan oleh pemilik proyek. Di GitHub, paket `.deb` terpasang di Ubuntu dan
+`.rpm` di Fedora tanpa library yang kurang.
 
-Persiapan di Ubuntu atau Debian:
+Pasang dari [halaman rilis](https://github.com/VICKYFIRNANSYAH/Racko/releases):
 
 ```sh
-sudo apt-get install -y build-essential libxkbcommon-dev libgl1-mesa-dev libwayland-dev libgtk-3-dev
-git clone https://github.com/VICKYFIRNANSYAH/Racko && cd Racko
-cargo test
-cargo run --release
+sudo apt install ./Racko-linux-x86_64.deb    # Debian, Ubuntu, Mint
+sudo dnf install ./Racko-linux-x86_64.rpm    # Fedora
 ```
 
-Daftar periksa:
+Daftar periksa untuk versi berikutnya:
 
-- [ ] `cargo test` lulus. Tes hapus memakai Trash milik desktop; tes antar drive dilewati kalau
-      folder proyek dan `/tmp` ada di drive yang sama.
 - [ ] Jendela tanpa bingkai bisa digeser, diubah ukurannya, dimaksimalkan (Wayland dan X11)
 - [ ] Transparansi, dan tidak ada garis tembus pandang saat 0%
 - [ ] Salin file besar: persentase, jeda, batal. Di Linux file disalin per potongan 4 MB
@@ -85,7 +82,11 @@ Daftar periksa:
 - [ ] Symlink tetap symlink setelah disalin
 - [ ] "Jalankan saat masuk komputer" membuat `~/.config/autostart/racko.desktop`
 
-Yang memang tidak ada di Linux: menu klik kanan Windows, ikon tray, status OneDrive, installer.
+Yang memang tidak ada di Linux: menu klik kanan Windows, ikon tray, dan status OneDrive.
+
+## macOS
+
+Lulus tes di GitHub, tetapi jendelanya belum pernah dicoba dengan tangan.
 
 ## Batasan yang diketahui
 
