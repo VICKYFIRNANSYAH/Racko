@@ -1,0 +1,38 @@
+Racko
+Copyright (C) 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH)
+https://github.com/VICKYFIRNANSYAH/Racko
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, version 3 of the License only (SPDX: GPL-3.0-only).
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the file LICENSE for the full text.
+
+
+Additional terms under section 7 of the GNU General Public License, version 3
+---------------------------------------------------------------------------
+
+7(b) Attribution. Every copy and every modified version must keep this file,
+the copyright lines at the top of the source files, and this author
+attribution, both in its documentation and in the legal notices the program
+shows (in Racko, at the bottom of the Settings window):
+
+    Racko by Muhammad Vicky Firnansyah (VICKYFIRNANSYAH)
+    https://github.com/VICKYFIRNANSYAH/Racko
+
+7(c) Origin. A modified version must be marked as changed and must not be
+presented as the original.
+
+7(e) Name and logo. No rights under trademark law are granted for the name
+"Racko" or its logo. A modified version may say that it is based on Racko.
+
+
+Additional permission under section 7: UnRAR
+--------------------------------------------
+
+If you modify this Program, or any covered work, by linking or combining it
+with the UnRAR source code (or a modified version of that library), containing
+parts covered by the terms of the UnRAR license, the licensors of this Program
+grant you additional permission to convey the resulting work.

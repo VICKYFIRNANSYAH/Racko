@@ -1,0 +1,897 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Muhammad Vicky Firnansyah (VICKYFIRNANSYAH). Additional terms: see NOTICE.
+
+//! The window's state and what can be done to it. Drawing is in `ui`.
+
+use crate::config::Config;
+use crate::fs::{self, Entry};
+use crate::i18n::T;
+use crate::history::Undo;
+use crate::{archive, clean, media, ops, search, theme, treemap, watch, Args};
+use eframe::egui::{self, Key, Modifiers};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub struct Tab {
+    pub path: PathBuf,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    pub entries: Vec<Entry>,
+    /// indexes into `entries`, as shown
+    pub view: Vec<usize>,
+    pub search: String,
+    pub selected: HashSet<String>,
+    /// position in `view` of the row last clicked or reached by the arrows
+    pub cursor: usize,
+    anchor: usize,
+    pub error: Option<String>,
+    loading: Option<Receiver<std::io::Result<Vec<Entry>>>>,
+    /// a row to scroll to on the next frame
+    pub scroll_to: Option<usize>,
+    /// set while the tab shows search results instead of a folder
+    pub results: Option<search::Search>,
+    pub searching: bool,
+}
+
+impl Tab {
+    fn new(path: PathBuf) -> Tab {
+        Tab { path, back: Vec::new(), forward: Vec::new(), entries: Vec::new(), view: Vec::new(), search: String::new(), selected: HashSet::new(), cursor: 0, anchor: 0, error: None, loading: None, scroll_to: None, results: None, searching: false }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn can_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn can_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    pub fn title(&self) -> String {
+        folder_name(&self.path)
+    }
+
+    /// Keeps a renamed item selected. A search result also has to take its new path, as it is
+    /// not read from disk again.
+    pub fn renamed(&mut self, from: &Path, to: &Path) {
+        if self.results.is_none() {
+            self.selected = [folder_name(to)].into();
+            return;
+        }
+        let new = to.to_string_lossy().into_owned();
+        if let Some(e) = self.entries.iter_mut().find(|e| Path::new(&e.name) == from) {
+            e.name = new.clone();
+            e.key = folder_name(to).to_lowercase();
+        }
+        self.selected = [new].into();
+    }
+
+    /// Drops search results that are not on disk any more.
+    fn forget_missing(&mut self) {
+        self.entries.retain(|e| std::fs::symlink_metadata(&e.name).is_ok());
+        let names: HashSet<&str> = self.entries.iter().map(|e| e.name.as_str()).collect();
+        self.selected.retain(|n| names.contains(n.as_str()));
+    }
+}
+
+pub fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+pub struct Drive {
+    pub mount: PathBuf,
+    pub label: String,
+    pub free: u64,
+}
+
+pub struct Clip {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+pub enum Dialog {
+    NewFolder(String),
+    /// the item with its full path (search results lie in other folders), new name
+    Rename(PathBuf, String),
+    Trash(Vec<PathBuf>),
+    /// name of the new archive, what goes in, "7z" instead of zip
+    Compress(String, Vec<PathBuf>, bool),
+    /// password, what to unpack, into
+    Password(String, Vec<(PathBuf, String)>, PathBuf),
+}
+
+#[derive(Default)]
+pub struct Cleaner {
+    pub root: PathBuf,
+    pub found: Vec<(clean::Junk, bool)>,
+    scanning: Option<Receiver<Vec<clean::Junk>>>,
+    cancel: Arc<AtomicBool>,
+    pub scanned: bool,
+}
+
+impl Cleaner {
+    pub fn scanning(&self) -> bool {
+        self.scanning.is_some()
+    }
+}
+
+/// What a click or key asks for; done after the frame is drawn.
+pub enum Act {
+    Go(PathBuf),
+    /// into a folder of the disk map, which stays open
+    MapInto(PathBuf),
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    NewTab(PathBuf),
+    CloseTab(usize),
+    SwitchTab(usize),
+    Activate(usize),
+    Click(usize, Modifiers),
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Trash,
+    NewFolder,
+    CopyPath,
+    SelectAll,
+    Undo,
+    /// every drive instead of the folder's subfolders
+    Search(bool),
+    Extract,
+    Compress,
+    Map,
+    Resort,
+    Scan,
+}
+
+pub struct App {
+    pub config: Config,
+    saved: Config,
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub drives: Vec<Drive>,
+    drives_in: Option<Receiver<Vec<Drive>>>,
+    pub places: Vec<(T, crate::icons::Icon, PathBuf)>,
+    pub clip: Option<Clip>,
+    pub job: Option<ops::Running>,
+    history: Vec<Undo>,
+    watcher: watch::Watcher,
+    pub media: media::Media,
+    /// how many cells a row of the grid holds, for the arrow keys
+    pub per_row: usize,
+    /// the disk map on screen instead of the list
+    pub map: Option<treemap::Map>,
+    /// where the running extraction puts things, in case it has to be tried with a password
+    unpacking: Option<PathBuf>,
+    /// files being dragged inside the window, and the folder under the pointer
+    pub dragging: Vec<PathBuf>,
+    pub drop_on: Option<PathBuf>,
+    pub message: Option<String>,
+    pub dialog: Option<Dialog>,
+    pub dialog_error: Option<T>,
+    pub settings_open: bool,
+    pub tools_open: bool,
+    pub cleaner: Cleaner,
+    /// text of the address box while it is open
+    pub address: Option<String>,
+    pub focus_search: bool,
+    pub acts: Vec<Act>,
+    pub palette: theme::Palette,
+    was_focused: bool,
+    screenshot: Option<(PathBuf, Instant)>,
+}
+
+fn drives(ctx: egui::Context) -> Receiver<Vec<Drive>> {
+    let (tx, rx) = channel();
+    // on a thread: a sleeping or network drive can take seconds to answer
+    std::thread::spawn(move || {
+        // no drive list is not fatal: the sidebar just has none
+        let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else { return };
+        let list: &[sysinfo::Disk] = &disks;
+        let mut out: Vec<Drive> = list
+            .iter()
+            .filter(|d| !["/boot", "/snap", "/System", "/private"].iter().any(|p| d.mount_point().starts_with(p)))
+            .map(|d| {
+                let mount = d.mount_point().to_path_buf();
+                let name = d.name().to_string_lossy();
+                let place = mount.display().to_string();
+                let label = if name.is_empty() || !cfg!(windows) { place } else { format!("{name} ({})", place.trim_end_matches('\\')) };
+                let label = label.trim_end_matches(if cfg!(windows) { '\\' } else { '\0' }).to_string();
+                Drive { mount, label, free: d.available_space() }
+            })
+            .collect();
+        out.sort_by(|a, b| a.mount.cmp(&b.mount));
+        out.dedup_by(|a, b| a.mount == b.mount);
+        let _ = tx.send(out);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> App {
+        theme::load_font(&cc.egui_ctx);
+        let saved = Config::load();
+        let mut config = if args.screenshot.is_some() { Config::default() } else { saved.clone() };
+        config.lang = args.lang.unwrap_or(config.lang);
+        config.theme = args.theme.unwrap_or(config.theme);
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let mut tabs: Vec<Tab> = config.tabs.iter().filter(|p| p.is_dir()).cloned().map(Tab::new).collect();
+        let mut active = config.active.min(tabs.len().saturating_sub(1));
+        if let Some(folder) = args.folder.filter(|p| p.is_dir()) {
+            tabs.push(Tab::new(folder));
+            active = tabs.len() - 1;
+        }
+        if tabs.is_empty() {
+            tabs.push(Tab::new(home.clone()));
+        }
+        use crate::icons::Icon;
+        let places = [
+            (T::Home, Icon::Home, Some(home.clone())),
+            (T::Desktop, Icon::Screen, dirs::desktop_dir()),
+            (T::Downloads, Icon::Download, dirs::download_dir()),
+            (T::Documents, Icon::File, dirs::document_dir()),
+            (T::Pictures, Icon::Picture, dirs::picture_dir()),
+            (T::Music, Icon::Music, dirs::audio_dir()),
+            (T::Videos, Icon::Video, dirs::video_dir()),
+        ]
+        .into_iter()
+        .filter_map(|(t, i, p)| p.map(|p| (t, i, p)))
+        .collect();
+        let mut app = App {
+            palette: theme::pick(config.theme, false),
+            saved: config.clone(),
+            config,
+            tabs,
+            active,
+            drives: Vec::new(),
+            drives_in: Some(drives(cc.egui_ctx.clone())),
+            places,
+            clip: None,
+            job: None,
+            history: Vec::new(),
+            watcher: watch::Watcher::new(cc.egui_ctx.clone()),
+            media: media::Media::new(cc.egui_ctx.clone()),
+            per_row: 1,
+            map: None,
+            unpacking: None,
+            dragging: Vec::new(),
+            drop_on: None,
+            message: None,
+            dialog: None,
+            dialog_error: None,
+            settings_open: args.settings,
+            tools_open: args.tools,
+            cleaner: Cleaner::default(),
+            address: None,
+            focus_search: false,
+            acts: Vec::new(),
+            was_focused: true,
+            screenshot: args.screenshot.map(|p| (p, Instant::now() + Duration::from_secs(3))),
+        };
+        cc.egui_ctx.set_zoom_factor(f32::from(app.config.zoom) / 100.0);
+        app.load(app.active, &cc.egui_ctx);
+        app
+    }
+
+    pub fn text(&self, t: T) -> &'static str {
+        t.get(self.config.lang)
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    fn load(&mut self, i: usize, ctx: &egui::Context) {
+        // results are not a folder that can be read again, only checked
+        if self.tabs[i].results.is_some() {
+            self.tabs[i].forget_missing();
+            self.resort();
+            return;
+        }
+        let (tx, rx) = channel();
+        let (path, ctx) = (self.tabs[i].path.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(fs::list(&path));
+            ctx.request_repaint();
+        });
+        self.tabs[i].loading = Some(rx);
+    }
+
+    pub fn resort(&mut self) {
+        let c = &self.config;
+        for t in &mut self.tabs {
+            let needle = if t.results.is_some() { String::new() } else { t.search.to_lowercase() };
+            t.view = fs::view(&t.entries, &needle, c.hidden, c.sort, c.ascending);
+            t.cursor = t.cursor.min(t.view.len().saturating_sub(1));
+        }
+    }
+
+    /// Takes in what the background threads finished.
+    fn receive(&mut self, ctx: &egui::Context) {
+        let mut changed = false;
+        for t in &mut self.tabs {
+            let Some(result) = t.loading.as_ref().and_then(|rx| rx.try_recv().ok()) else { continue };
+            t.loading = None;
+            changed = true;
+            match result {
+                Ok(entries) => {
+                    t.entries = entries;
+                    t.error = None;
+                }
+                Err(e) => {
+                    t.entries.clear();
+                    t.error = Some(e.to_string());
+                }
+            }
+            let names: HashSet<&str> = t.entries.iter().map(|e| e.name.as_str()).collect();
+            t.selected.retain(|n| names.contains(n.as_str()));
+        }
+        for t in &mut self.tabs {
+            let Some(s) = &t.results else { continue };
+            loop {
+                match s.found.try_recv() {
+                    Ok(more) => {
+                        changed |= !more.is_empty();
+                        t.entries.extend(more);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        t.searching = false;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        if changed {
+            self.resort();
+        }
+        if let Some(m) = &mut self.map {
+            m.receive();
+        }
+        if let Some(d) = self.drives_in.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.drives = d;
+            self.drives_in = None;
+        }
+        if let Some(report) = self.job.as_ref().and_then(|j| j.done.try_recv().ok()) {
+            self.job = None;
+            let errors = report.errors;
+            self.history.extend(report.undo);
+            // a locked archive asks for its password; only what stayed locked is tried again
+            if let Some(into) = self.unpacking.take().filter(|_| !report.locked.is_empty()) {
+                self.dialog = Some(Dialog::Password(String::new(), report.locked, into));
+            }
+            // what the cleaner was told to remove leaves its list only once it is really gone
+            self.cleaner.found.retain(|f| f.0.path.exists());
+            self.message = errors.first().map(|first| if errors.len() > 1 { format!("{first} (+{})", errors.len() - 1) } else { first.clone() });
+            self.load(self.active, ctx);
+            self.drives_in = Some(drives(ctx.clone()));
+            match report.taken_out {
+                Some((ops::After::Open, paths)) => paths.into_iter().for_each(|p| self.open(p)),
+                Some((ops::After::Clipboard, paths)) => self.set_clipboard(paths, false),
+                None => {}
+            }
+        }
+        if let Some(found) = self.cleaner.scanning.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.cleaner.scanning = None;
+            self.cleaner.scanned = true;
+            self.cleaner.found = found.into_iter().map(|j| (j, false)).collect();
+        }
+    }
+
+    fn go(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.tools_open = false;
+        self.address = None;
+        self.map = None;
+        let t = self.tab_mut();
+        if t.results.take().is_some() && t.path == path {
+            self.entered(ctx);
+            return;
+        }
+        if t.path == path {
+            return;
+        }
+        t.back.push(std::mem::replace(&mut t.path, path));
+        t.forward.clear();
+        self.entered(ctx);
+    }
+
+    /// The tab's folder changed.
+    fn entered(&mut self, ctx: &egui::Context) {
+        let i = self.active;
+        let t = &mut self.tabs[i];
+        t.entries.clear();
+        t.view.clear();
+        t.selected.clear();
+        t.search.clear();
+        t.results = None;
+        t.searching = false;
+        t.cursor = 0;
+        t.scroll_to = Some(0);
+        self.message = None;
+        if self.map.is_some() {
+            self.map = Some(treemap::Map::start(self.tabs[i].path.clone(), ctx.clone()));
+        }
+        self.load(i, ctx);
+    }
+
+    pub fn selected_paths(&self) -> Vec<PathBuf> {
+        let t = self.tab();
+        t.view.iter().map(|&i| &t.entries[i].name).filter(|n| t.selected.contains(*n)).map(|n| t.path.join(n)).collect()
+    }
+
+    /// Inside an archive nothing can be changed; says so and returns true.
+    fn read_only(&mut self) -> bool {
+        let inside = !self.tab().path.is_dir() && archive::split(&self.tab().path).is_some();
+        if inside {
+            self.message = Some(self.text(T::ArchiveReadOnly).to_string());
+        }
+        inside
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        if let Err(e) = open::that_detached(path) {
+            self.message = Some(e.to_string());
+        }
+    }
+
+    fn set_clipboard(&mut self, paths: Vec<PathBuf>, cut: bool) {
+        if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&paths)) {
+            self.message = Some(e.to_string());
+        }
+        self.clip = Some(Clip { paths, cut });
+    }
+
+    pub fn unpack(&mut self, what: Vec<(PathBuf, String)>, into: PathBuf, password: String, ctx: &egui::Context) {
+        if self.job.is_none() {
+            self.unpacking = Some(into.clone());
+            self.start_job(ops::Job::Extract(what, into, password), ctx);
+        }
+    }
+
+    pub fn start_job(&mut self, job: ops::Job, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        self.message = None;
+        self.job = Some(ops::start(job, move || ctx.request_repaint()));
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    pub fn remember(&mut self, undo: Undo) {
+        self.history.push(undo);
+    }
+
+    /// A drag inside the window ended, or files came in from another program.
+    fn drops(&mut self, ctx: &egui::Context) {
+        if !self.dragging.is_empty() && !ctx.input(|i| i.pointer.any_down()) {
+            let paths = std::mem::take(&mut self.dragging);
+            if let Some(into) = self.drop_on.take().filter(|d| !paths.contains(d)) {
+                if self.job.is_none() {
+                    let copy = ctx.input(|i| i.modifiers.command);
+                    self.start_job(if copy { ops::Job::Copy(paths, into) } else { ops::Job::Move(paths, into) }, ctx);
+                }
+            }
+        }
+        let incoming: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| p.exists()).collect());
+        if !incoming.is_empty() && self.job.is_none() {
+            let into = self.tab().path.clone();
+            self.start_job(ops::Job::Copy(incoming, into), ctx);
+        }
+    }
+
+    fn run(&mut self, act: Act, ctx: &egui::Context) {
+        match act {
+            Act::Go(p) => self.go(p, ctx),
+            Act::MapInto(p) => {
+                self.go(p, ctx);
+                self.map = Some(treemap::Map::start(self.tab().path.clone(), ctx.clone()));
+            }
+            Act::Back => {
+                let t = self.tab_mut();
+                if let Some(p) = t.back.pop() {
+                    t.forward.push(std::mem::replace(&mut t.path, p));
+                    self.entered(ctx);
+                }
+            }
+            Act::Forward => {
+                let t = self.tab_mut();
+                if let Some(p) = t.forward.pop() {
+                    t.back.push(std::mem::replace(&mut t.path, p));
+                    self.entered(ctx);
+                }
+            }
+            Act::Up => {
+                if let Some(p) = self.tab().path.parent().map(Path::to_path_buf) {
+                    self.go(p, ctx);
+                }
+            }
+            Act::Refresh => {
+                self.load(self.active, ctx);
+                self.drives_in = Some(drives(ctx.clone()));
+            }
+            Act::NewTab(p) => {
+                self.tabs.push(Tab::new(p));
+                self.active = self.tabs.len() - 1;
+                self.tools_open = false;
+                self.map = None;
+                self.load(self.active, ctx);
+            }
+            Act::CloseTab(i) => {
+                if self.tabs.len() == 1 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else if i < self.tabs.len() {
+                    self.tabs.remove(i);
+                    self.map = None;
+                    if self.active > i || self.active >= self.tabs.len() {
+                        self.active -= 1;
+                    }
+                    self.load(self.active, ctx);
+                }
+            }
+            Act::SwitchTab(i) => {
+                self.active = i.min(self.tabs.len() - 1);
+                self.tools_open = false;
+                self.map = None;
+                self.address = None;
+                self.load(self.active, ctx);
+            }
+            Act::Activate(row) => {
+                let t = self.tab();
+                if let Some(e) = t.view.get(row).map(|&i| &t.entries[i]) {
+                    let path = t.path.join(&e.name);
+                    if e.dir || (archive::kind(&path).is_some() && path.is_file()) {
+                        self.go(path, ctx);
+                        return;
+                    }
+                    if path.exists() {
+                        self.open(path);
+                    } else if self.job.is_none() && archive::split(&path).is_some() {
+                        // inside an archive the file has to come out first
+                        self.start_job(ops::Job::TakeOut(vec![path], ops::After::Open), ctx);
+                    }
+                }
+            }
+            Act::Click(row, mods) => self.click(row, mods),
+            Act::Cut | Act::Copy => {
+                let paths = self.selected_paths();
+                let inside = !self.tab().path.is_dir() && archive::split(&self.tab().path).is_some();
+                if paths.is_empty() {
+                } else if !inside {
+                    self.set_clipboard(paths, matches!(act, Act::Cut));
+                } else if self.job.is_none() {
+                    // nothing can be cut out of an archive: it becomes a copy
+                    self.start_job(ops::Job::TakeOut(paths, ops::After::Clipboard), ctx);
+                }
+            }
+            Act::Paste => {
+                if self.job.is_none() && !self.read_only() {
+                    let into = self.tab().path.clone();
+                    // what is on the system clipboard wins: another program may have copied since
+                    let paths = arboard::Clipboard::new().and_then(|mut c| c.get().file_list()).unwrap_or_default();
+                    if !paths.is_empty() {
+                        let cut = self.clip.as_ref().is_some_and(|c| c.cut && c.paths == paths);
+                        if cut {
+                            self.clip = None;
+                        }
+                        self.start_job(if cut { ops::Job::Move(paths, into) } else { ops::Job::Copy(paths, into) }, ctx);
+                    }
+                }
+            }
+            Act::Undo => {
+                if self.job.is_none() {
+                    if let Some(undo) = self.history.pop() {
+                        self.start_job(ops::Job::Undo(undo), ctx);
+                    }
+                }
+            }
+            Act::Rename => {
+                if let Some(path) = self.selected_paths().first().filter(|_| !self.read_only()) {
+                    self.dialog = Some(Dialog::Rename(path.clone(), folder_name(path)));
+                }
+            }
+            Act::Trash => {
+                let paths = self.selected_paths();
+                if !paths.is_empty() && self.job.is_none() && !self.read_only() {
+                    self.dialog = Some(Dialog::Trash(paths));
+                }
+            }
+            Act::NewFolder => {
+                if self.read_only() || self.tab().results.is_some() {
+                    return;
+                }
+                let name = ops::free_name(&self.tab().path, self.text(T::NewFolder), true);
+                self.dialog = Some(Dialog::NewFolder(folder_name(&name)));
+            }
+            Act::CopyPath => {
+                let paths = self.selected_paths();
+                let one = paths.first().unwrap_or(&self.tab().path);
+                ctx.copy_text(one.display().to_string());
+            }
+            Act::SelectAll => {
+                let t = self.tab_mut();
+                t.selected = t.view.iter().map(|&i| t.entries[i].name.clone()).collect();
+            }
+            Act::Resort => self.resort(),
+            Act::Search(everywhere) => {
+                let drives: Vec<PathBuf> = self.drives.iter().map(|d| d.mount.clone()).collect();
+                let t = self.tab_mut();
+                if !t.search.trim().is_empty() {
+                    let roots = if everywhere { drives } else { vec![t.path.clone()] };
+                    t.results = Some(search::start(roots, t.search.clone(), ctx.clone()));
+                    t.searching = true;
+                    t.loading = None;
+                    t.entries.clear();
+                    t.view.clear();
+                    t.selected.clear();
+                    self.tools_open = false;
+                    self.map = None;
+                }
+            }
+            Act::Extract => {
+                // selected archives, or selected things inside the archive on screen
+                let what: Vec<(PathBuf, String)> = self.selected_paths().iter().filter_map(|p| archive::split(p)).collect();
+                let here = self.tab().path.clone();
+                let into = archive::split(&here).filter(|_| !here.is_dir()).and_then(|(file, _)| file.parent().map(Path::to_path_buf)).unwrap_or(here);
+                let what = if what.is_empty() { archive::split(&self.tab().path).map(|(f, _)| (f, String::new())).into_iter().collect() } else { what };
+                if !what.is_empty() {
+                    self.unpack(what, into, String::new(), ctx);
+                }
+            }
+            Act::Compress => {
+                let paths = self.selected_paths();
+                if let Some(first) = paths.first().filter(|_| self.job.is_none() && !self.read_only()) {
+                    let name = first.file_stem().map_or_else(|| "archive".into(), |s| s.to_string_lossy().into_owned());
+                    self.dialog = Some(Dialog::Compress(name, paths, false));
+                }
+            }
+            Act::Map => {
+                self.tools_open = false;
+                self.map = match self.map {
+                    Some(_) => None,
+                    None => Some(treemap::Map::start(self.tab().path.clone(), ctx.clone())),
+                };
+                // the list is out of sight under the map: Delete must not reach into it
+                self.tab_mut().selected.clear();
+            }
+            Act::Scan => {
+                let (tx, rx) = channel();
+                let root = self.tab().path.clone();
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.cleaner = Cleaner { root: root.clone(), found: Vec::new(), scanning: Some(rx), cancel: cancel.clone(), scanned: false };
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(clean::scan(&root, &cancel));
+                    ctx.request_repaint();
+                });
+            }
+        }
+    }
+
+    fn click(&mut self, row: usize, mods: Modifiers) {
+        let t = self.tab_mut();
+        let Some(name) = t.view.get(row).map(|&i| t.entries[i].name.clone()) else { return };
+        if mods.shift {
+            let (a, b) = (t.anchor.min(row), t.anchor.max(row).min(t.view.len() - 1));
+            t.selected = t.view[a..=b].iter().map(|&i| t.entries[i].name.clone()).collect();
+        } else if mods.command {
+            if !t.selected.remove(&name) {
+                t.selected.insert(name);
+            }
+            t.anchor = row;
+        } else {
+            t.selected = HashSet::from([name]);
+            t.anchor = row;
+        }
+        t.cursor = row;
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        // a dialog or a text box keeps the keys to itself
+        if self.dialog.is_some() || self.settings_open || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let cmd = Modifiers::COMMAND;
+        let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if pressed(cmd, Key::T) {
+            self.acts.push(Act::NewTab(self.tab().path.clone()));
+        }
+        if pressed(cmd, Key::W) {
+            self.acts.push(Act::CloseTab(self.active));
+        }
+        if self.tools_open {
+            if pressed(Modifiers::NONE, Key::Escape) {
+                self.tools_open = false;
+            }
+            return;
+        }
+        for event in ctx.input(|i| i.events.clone()) {
+            match event {
+                egui::Event::Copy => self.acts.push(Act::Copy),
+                egui::Event::Cut => self.acts.push(Act::Cut),
+                // egui swallows the press of Ctrl+V when the clipboard holds files and no text,
+                // but the release still arrives
+                egui::Event::Key { key: Key::V, pressed: false, modifiers, .. } if modifiers.command => self.acts.push(Act::Paste),
+                _ => {}
+            }
+        }
+        if pressed(cmd, Key::Z) {
+            self.acts.push(Act::Undo);
+        }
+        if pressed(cmd, Key::A) {
+            self.acts.push(Act::SelectAll);
+        }
+        if pressed(cmd, Key::L) {
+            self.address = Some(self.tab().path.display().to_string());
+        }
+        if pressed(cmd, Key::F) {
+            self.focus_search = true;
+        }
+        if pressed(cmd, Key::H) {
+            self.config.hidden = !self.config.hidden;
+            self.acts.push(Act::Resort);
+        }
+        if pressed(cmd | Modifiers::SHIFT, Key::N) {
+            self.acts.push(Act::NewFolder);
+        }
+        if pressed(Modifiers::ALT, Key::ArrowLeft) {
+            self.acts.push(Act::Back);
+        }
+        if pressed(Modifiers::ALT, Key::ArrowRight) {
+            self.acts.push(Act::Forward);
+        }
+        if pressed(Modifiers::NONE, Key::Backspace) {
+            self.acts.push(Act::Up);
+        }
+        if pressed(Modifiers::ALT, Key::P) {
+            self.config.preview = !self.config.preview;
+        }
+        if pressed(Modifiers::NONE, Key::F5) {
+            self.acts.push(Act::Refresh);
+        }
+        if pressed(Modifiers::NONE, Key::F2) {
+            self.acts.push(Act::Rename);
+        }
+        if pressed(Modifiers::NONE, Key::Delete) {
+            self.acts.push(Act::Trash);
+        }
+        if pressed(Modifiers::NONE, Key::Enter) {
+            self.acts.push(Act::Activate(self.tab().cursor));
+        }
+        if pressed(Modifiers::NONE, Key::Escape) {
+            if self.map.take().is_none() && self.tab().results.is_some() {
+                let back = self.tab().path.clone();
+                self.acts.push(Act::Go(back));
+            } else {
+                self.tab_mut().selected.clear();
+            }
+        }
+        let shift = ctx.input(|i| i.modifiers.shift);
+        let last = self.tab().view.len().saturating_sub(1);
+        let now = self.tab().cursor;
+        let fresh = self.tab().selected.is_empty();
+        let step = if self.config.grid { self.per_row.max(1) } else { 1 };
+        let mut moves = vec![(Key::ArrowDown, if fresh { now } else { (now + step).min(last) }), (Key::ArrowUp, now.saturating_sub(step)), (Key::Home, 0), (Key::End, last)];
+        if self.config.grid {
+            moves.extend([(Key::ArrowRight, (now + 1).min(last)), (Key::ArrowLeft, now.saturating_sub(1))]);
+        }
+        for (key, to) in moves {
+            let mods = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+            if pressed(mods, key) {
+                self.click(to, mods);
+                self.tab_mut().scroll_to = Some(to);
+            }
+        }
+    }
+
+    /// Takes the picture asked for on the command line, then closes.
+    fn shoot(&mut self, ctx: &egui::Context) {
+        let Some((path, at)) = &self.screenshot else { return };
+        if Instant::now() < *at {
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        let path = path.clone();
+        self.screenshot = None;
+        let done = ctx.clone();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+            let rgba: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
+            if let Err(e) = image::save_buffer(&path, &rgba, img.size[0] as u32, img.size[1] as u32, image::ExtendedColorType::Rgba8) {
+                eprintln!("{e}");
+            }
+            done.send_viewport_cmd(egui::ViewportCommand::Close);
+        })));
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.receive(ctx);
+        self.media.receive(ctx);
+        // Ctrl with + - 0 is egui's own zoom
+        self.config.zoom = (ctx.zoom_factor() * 100.0).round() as u16;
+        // other programs may have changed the folder while the window was away
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused && !self.was_focused && self.job.is_none() {
+            self.load(self.active, ctx);
+        }
+        self.was_focused = focused;
+        let shown = self.tabs[self.active].path.clone();
+        self.watcher.follow(&[&shown]);
+        if self.watcher.changed() && self.job.is_none() {
+            self.load(self.active, ctx);
+        }
+        if self.job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        self.shoot(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let system_dark = ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Dark);
+        self.palette = theme::pick(self.config.theme, system_dark);
+        theme::apply(&ctx, self.palette);
+        self.keys(&ctx);
+        self.drop_on = None;
+        crate::ui::draw(self, ui);
+        self.drops(&ctx);
+        for act in std::mem::take(&mut self.acts) {
+            self.run(act, &ctx);
+        }
+        self.config.tabs = self.tabs.iter().map(|t| t.path.clone()).collect();
+        self.config.active = self.active;
+        // saved when something changed and no button is held (not on every step of a slider)
+        if self.screenshot.is_none() && self.config != self.saved && !ctx.input(|i| i.pointer.any_down()) {
+            self.config.save();
+            self.saved = self.config.clone();
+        }
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.cleaner.cancel.store(true, Ordering::Relaxed);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_results_follow_a_rename_and_drop_what_is_gone() {
+        let d = std::env::temp_dir().join(format!("racko-test-results-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/n.txt"), "1").unwrap();
+        let entry = |p: PathBuf| Entry { name: p.to_string_lossy().into_owned(), key: folder_name(&p), dir: false, size: 1, modified: None, hidden: false };
+        let mut tab = Tab::new(d.clone());
+        tab.results = Some(search::start(vec![d.join("sub")], "nothing".into(), egui::Context::default()));
+        tab.entries = vec![entry(d.join("sub/n.txt")), entry(d.join("sub/gone.txt"))];
+        std::fs::rename(d.join("sub/n.txt"), d.join("sub/New.txt")).unwrap();
+        tab.renamed(&d.join("sub/n.txt"), &d.join("sub/New.txt"));
+        tab.forget_missing();
+        assert_eq!(tab.entries.len(), 1);
+        assert_eq!((Path::new(&tab.entries[0].name), tab.entries[0].key.as_str()), (d.join("sub/New.txt").as_path(), "new.txt"));
+        assert!(tab.selected.contains(&tab.entries[0].name));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
