@@ -1,31 +1,116 @@
-# Racko
+<p align="center">
+  <img src="docs/logo.svg" width="96" height="96" alt="Racko logo">
+</p>
 
-**Everything in its rack.** A free, open source file manager for Windows, Linux and macOS,
-written in Rust with [egui](https://github.com/emilk/egui).
+<h1 align="center">Racko</h1>
 
-By **Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIRNANSYAH)).
+<p align="center">
+  <b>Everything in its rack.</b><br>
+  A free, open source file manager for Windows, Linux and macOS,<br>
+  written in Rust with <a href="https://github.com/emilk/egui">egui</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/actions/workflows/ci.yml"><img src="https://github.com/VICKYFIRNANSYAH/Racko/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+</p>
+
+## Download
+
+<p align="center">
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/releases/latest/download/Racko-windows-x64-setup.exe"><img src="docs/buttons/windows.svg" alt="Download the latest Racko for Windows"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/releases/latest/download/Racko-linux-x86_64.deb"><img src="docs/buttons/linux-deb.svg" alt="Download the latest Racko for Debian, Ubuntu and Mint"></a>
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/releases/latest/download/Racko-linux-x86_64.rpm"><img src="docs/buttons/linux-rpm.svg" alt="Download the latest Racko for Fedora and openSUSE"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/releases/latest/download/Racko-macos-arm64.zip"><img src="docs/buttons/macos-arm.svg" alt="Download the latest Racko for a Mac with Apple Silicon"></a>
+  <a href="https://github.com/VICKYFIRNANSYAH/Racko/releases/latest/download/Racko-macos-x64.zip"><img src="docs/buttons/macos-intel.svg" alt="Download the latest Racko for a Mac with Intel"></a>
+</p>
+
+Another Linux distribution, or no administrator rights? Take the
+[portable archive (.tar.gz)](https://github.com/VICKYFIRNANSYAH/Racko/releases/latest/download/Racko-linux-x86_64.tar.gz).
+
+The buttons always give the newest version. Older versions and `SHA256SUMS.txt`, to check what
+you downloaded, are on the [releases page](https://github.com/VICKYFIRNANSYAH/Racko/releases).
+
+| System | Needs |
+|---|---|
+| Windows | Windows 10 or newer, 64-bit |
+| Linux | x86_64 with glibc 2.35 or newer (Ubuntu 22.04 and later), OpenGL and `libxkbcommon` |
+| macOS | macOS 11 or newer |
+
+### Install
+
+**Windows.** Run the installer. It installs for your user only, so no administrator is needed,
+and can be removed from Settings > Apps. The installer is not signed, so Windows SmartScreen may
+warn you: choose **More info**, then **Run anyway**.
+
+**Debian, Ubuntu, Mint.** From the folder the file was downloaded to:
+
+```sh
+sudo apt install ./Racko-linux-x86_64.deb
+```
+
+**Fedora.** On openSUSE use `zypper` in place of `dnf`:
+
+```sh
+sudo dnf install ./Racko-linux-x86_64.rpm
+```
+
+Either package adds Racko to the applications menu, and is removed with `apt remove racko` or
+`dnf remove racko`.
+
+**Other Linux.** Unpack the archive and run:
+
+```sh
+tar -xzf Racko-linux-x86_64.tar.gz
+./Racko/racko
+```
+
+**macOS.** Unzip and move `Racko.app` to Applications. It is not signed with an Apple developer
+certificate, so the first start is blocked: open **System Settings > Privacy & Security** and
+choose **Open Anyway**.
+
+## Screenshots
+
+![The file list in the dark theme](docs/screenshots/files-dark.png)
+
+| Thumbnails, light theme | Disk map |
+|---|---|
+| ![Thumbnails in the light theme](docs/screenshots/grid-light.png) | ![The disk map with its list](docs/screenshots/disk-map.png) |
 
 ## Features
 
-- Tabs in the title bar, favorites and drives in a sidebar, a clickable path bar
-- List and thumbnail views, a preview pane, split view, a folder tree, sortable columns
-- Favorites, pinned tabs, folder sizes on request, green names for files changed lately
-- A file can be looked up on VirusTotal by its SHA-256: only that fingerprint leaves the machine
-- On Windows: Explorer's right-click menu, a tray icon and OneDrive status
-- Can start when you sign in
-- Copy, cut and paste (also with other programs), drag and drop, undo. Dragging onto another
-  drive copies; hold Shift to move, Ctrl to copy on the same drive
-- Never overwrites: a taken name becomes "name (2)". Delete goes to the Recycle Bin or Trash
-- Copies keep their dates. Every long job has a card with percentage, speed, time left, pause
-  and cancel, and several jobs run at once; one that would clash with another waits
-- A file gets its name only once it is whole, and closing during a job asks first
-- ZIP and 7z both ways and RAR reading; an archive is browsed like a folder, and one with a
-  password can be extracted
+### Finding your way
+- Tabs in the title bar, with pinned tabs, and two panes side by side
+- The path as names to click; click beside them to type it
+- A sidebar with favorites, the usual folders, a folder tree and every drive with how full it is
+- List and thumbnail views, a preview pane, sortable columns, folder sizes on request
+- File icons that show their kind, and a dot on what changed in the last three hours
 - Search in subfolders or on every drive, with patterns such as `*.pdf;*.jpg`
-- A disk usage map, and a developer cleaner that finds `target`, `node_modules` and
-  `__pycache__` folders that can be rebuilt
-- Six themes, window transparency, eight languages: English, Indonesian, Malay, Spanish,
-  French, German, Portuguese and Polish
+
+### Working with files, safely
+- Copy, cut and paste (also with other programs), drag and drop, and undo
+- **Never overwrites:** a taken name becomes "name (2)". Delete goes to the Recycle Bin or Trash
+- Every long job has a card with percentage, speed, time left, pause and cancel; several run at
+  once, and one that would clash with another waits
+- A file gets its name only once it is whole, and closing during a job asks first
+- Copies keep their dates
+- ZIP and 7z both ways and RAR reading. An archive is browsed like a folder, and one with a
+  password can be extracted
+
+### Tools
+- A disk map that shows what takes the room
+- A developer cleaner that finds `target`, `node_modules` and `__pycache__` folders that can be
+  built again
+- A file can be looked up on VirusTotal by its SHA-256: only that fingerprint leaves the machine
+
+### Make it yours
+- Six themes, window transparency and zoom
+- Eight languages: English, Indonesian, Malay, Spanish, French, German, Portuguese and Polish
+- Can start when you sign in
+- On Windows: Explorer's right-click menu, a tray icon and OneDrive status
 
 ## Keyboard
 
@@ -33,30 +118,30 @@ By **Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIR
 |---|---|
 | Ctrl+T, Ctrl+W | new tab, close tab |
 | Alt+Left, Alt+Right, Backspace | back, forward, up |
+| Arrows, Home, End | move; hold Shift to select more |
+| Enter | open |
 | Ctrl+L, Ctrl+F | type a path, search |
-| Enter, Ctrl+Enter (in the search box) | search subfolders, search every drive |
+| Enter, Ctrl+Enter in the search box | search subfolders, search every drive |
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut, paste |
 | Ctrl+Z, Ctrl+A | undo, select all |
 | F2, Delete | rename, move to the Recycle Bin or Trash |
 | Ctrl+Shift+N | new folder |
 | Ctrl+H, Alt+P, F3 | hidden files, preview pane, split view |
 | Ctrl with +, -, 0 | zoom |
-| F5, Esc | refresh, leave the search, map or selection |
+| F5, Esc | refresh; leave the search, map, tools or selection |
 
-On macOS, use Cmd where this says Ctrl.
+On macOS, use Cmd where this says Ctrl. Dragging onto another drive copies; hold Shift to move,
+or Ctrl to copy on the same drive.
 
-## Install on Windows
-
-Run `Racko-<version>-setup.exe`. It installs for your user only, so no administrator is needed,
-and can be removed from Settings > Apps. To build the installer yourself, install
-[Inno Setup 6](https://jrsoftware.org/isinfo.php) and run `ISCC installer\racko.iss` after
-`cargo build --release`.
-
-## Build
+## Build from source
 
 You need a recent stable [Rust](https://rustup.rs) and a C++ compiler (for RAR): the Visual
-Studio Build Tools on Windows, `g++` on Linux, the Xcode command line tools on macOS. To run it on
-Linux, `libxkbcommon` and OpenGL have to be installed, which they are on most desktops.
+Studio Build Tools on Windows, `g++` on Linux, the Xcode command line tools on macOS. On Debian
+and Ubuntu the headers are:
+
+```sh
+sudo apt install g++ libxkbcommon-dev libgl1-mesa-dev libwayland-dev libgtk-3-dev
+```
 
 ```sh
 cargo build --release
@@ -73,18 +158,30 @@ cargo clippy --all-targets
 The tests in `src/uitest.rs` drive the window with clicks, drags and keys and check the files on
 disk. They open no real window and leave your clipboard and settings alone.
 
+The Windows installer is made with [Inno Setup 6](https://jrsoftware.org/isinfo.php):
+`ISCC installer\racko.iss` after `cargo build --release`. Pushing a tag such as `v0.3.0` builds
+the downloads for all systems and publishes them as a release.
+
 ## Status and known limits
 
-Early. Developed and tried on Windows. Linux and macOS are built and tested by CI, but the
-window has not been tried by hand there yet.
+Early. Developed and tried on Windows and Linux. macOS is built and tested by CI, but the window
+has not been tried by hand there yet.
 
 - Opening or copying a file out of a password-protected archive does not ask for the password
   yet: extract the archive first.
 - Search stops at 10,000 results.
 - On Linux, a file whose name is not valid UTF-8 is shown but cannot be worked on.
-- On macOS a copy shows progress per file only, and deleted items are restored with Finder, not
-  with undo.
+- On macOS, deleted items are restored with Finder, not with undo.
 - Links are copied as links, which Windows only allows in Developer Mode or as administrator.
+
+## Contributing
+
+Ideas, bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). What
+changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
+## Author
+
+**Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIRNANSYAH))
 
 ## License
 

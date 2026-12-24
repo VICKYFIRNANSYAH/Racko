@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.3.0 (not released yet)
+## 0.3.0 - 2026-12-25
 
 ### Added
 
 - A progress card with percentage, speed, time left, pause and cancel
 - Several copies, moves, deletes and archive jobs run at once
-- A Windows installer
+- A Windows installer, `.deb` and `.rpm` packages for Linux, and downloads for macOS
 - Interface tests that click, drag and type in the window and check the files on disk
 - The path sits in the toolbar as names to click; a click beside them lets a path be typed
 - Drives show how full they are
@@ -23,6 +23,8 @@
 - The tools page: how full the drive is, then a card for each tool; the cleaner's finds show their
   sum and share, can be looked at before they are removed, and the scan can be cancelled
 - The disk map has a list beside it, biggest first
+- As in Explorer, dragging onto another drive copies; hold Shift to move
+- F2 selects the name without its extension
 
 ### Fixed
 
@@ -36,11 +38,6 @@
 - Packing one big file showed no progress and could not be paused
 - On macOS, a big file copied to another drive showed no progress and could not be paused or cancelled half way
 - Undo did not bring back what was deleted from a folder reached through a link or, on Windows, a short 8.3 name
-
-### Changed
-
-- As in Explorer, dragging onto another drive copies; hold Shift to move
-- F2 selects the name without its extension
 
 ## 0.2.0 (not released yet)
 

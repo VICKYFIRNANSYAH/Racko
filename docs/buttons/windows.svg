@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="264" height="64" viewBox="0 0 264 64" role="img" aria-label="Download for Windows, Installer (.exe), 64-bit">
+  <rect width="264" height="64" rx="12" fill="#a9491d"/>
+  <g transform="translate(20 18)" fill="#fff"><path d="M0 0h13v13H0zM15 0h13v13H15zM0 15h13v13H0zM15 15h13v13H15z"/></g>
+  <g fill="#fff" font-family="Segoe UI, Noto Sans, Helvetica, Arial, sans-serif">
+    <text x="64" y="29" font-size="16" font-weight="700">Download for Windows</text>
+    <text x="64" y="48" font-size="12" opacity="0.85">Installer (.exe), 64-bit</text>
+  </g>
+</svg>

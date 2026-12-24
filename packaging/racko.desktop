@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Racko
+GenericName=File Manager
+Comment=Everything in its rack
+Exec=racko %f
+Icon=racko
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupWMClass=racko
+Keywords=files;folders;explorer;
