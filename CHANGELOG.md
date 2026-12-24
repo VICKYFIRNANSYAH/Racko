@@ -8,6 +8,12 @@
 - Search in subfolders and on every drive
 - Disk usage map
 - Copies keep the dates of files and folders
+- Undo, the system clipboard, drag and drop, and refresh when a folder changes
+- Thumbnails, a preview pane, icons by file type and adjustable columns
+- Split view, a folder tree, favorites, pinned tabs and folder sizes
+- Look a file up on VirusTotal by its fingerprint; the file itself is not sent
+- On Windows: Explorer's right-click menu, a tray icon and OneDrive status
+- Start at sign-in, the Recycle Bin in the sidebar, and Polish
 - Progress, pause and cancel in the middle of a big file (Windows and Linux)
 
 ### Fixed

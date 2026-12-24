@@ -776,6 +776,16 @@ fn row_menu(app: &mut App, ui: &mut Ui, row: usize, dir: Option<PathBuf>) {
     ui.separator();
     menu_item(app, ui, T::Rename, Act::Rename);
     menu_item(app, ui, T::Delete, Act::Trash);
+    // both need a real file or folder, not a name inside an archive
+    if path.exists() {
+        ui.separator();
+        if path.is_file() {
+            menu_item(app, ui, T::VirusTotal, Act::VirusTotal(path));
+        }
+        if cfg!(windows) {
+            menu_item(app, ui, T::WindowsMenu, Act::ShellMenu);
+        }
+    }
 }
 
 fn background_menu(app: &mut App, ui: &mut Ui) {
@@ -998,6 +1008,10 @@ fn settings(app: &mut App, ctx: &egui::Context) {
                 Ok(()) => app.at_login = on,
                 Err(e) => app.message = Some(e.to_string()),
             }
+        }
+        if cfg!(windows) {
+            let label = app.text(T::KeepInTray);
+            ui.checkbox(&mut app.config.tray, label);
         }
         ui.separator();
         ui.label(RichText::new(format!("Racko {} · {}", env!("CARGO_PKG_VERSION"), app.text(T::About))).size(12.0).color(app.palette.dim));

@@ -21,12 +21,14 @@ mod theme;
 mod treemap;
 mod ui;
 mod watch;
+#[cfg(windows)]
+mod win;
 
 use eframe::egui;
 use std::path::PathBuf;
 
 /// Command line: an optional folder, and for pictures of the window
-/// `--screenshot out.png [--settings] [--tools] [--lang xx] [--theme n]` (settings are not saved).
+/// `--screenshot out.png [--settings] [--tools] [--split] [--lang xx] [--theme n]` (settings are not saved).
 #[derive(Default)]
 pub struct Args {
     pub folder: Option<PathBuf>,
@@ -35,6 +37,7 @@ pub struct Args {
     pub tools: bool,
     pub lang: Option<i18n::Lang>,
     pub theme: Option<usize>,
+    pub split: bool,
 }
 
 fn parse(mut list: impl Iterator<Item = String>) -> Args {
@@ -44,6 +47,7 @@ fn parse(mut list: impl Iterator<Item = String>) -> Args {
             "--screenshot" => a.screenshot = list.next().map(PathBuf::from),
             "--settings" => a.settings = true,
             "--tools" => a.tools = true,
+            "--split" => a.split = true,
             "--lang" => a.lang = list.next().and_then(|c| i18n::Lang::from_code(&c)),
             "--theme" => a.theme = list.next().and_then(|n| n.parse().ok()),
             _ => a.folder = Some(PathBuf::from(x)),

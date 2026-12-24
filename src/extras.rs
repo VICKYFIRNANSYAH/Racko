@@ -88,6 +88,32 @@ pub fn set_start_at_login(on: bool) -> io::Result<()> {
     std::fs::write(file, text)
 }
 
+/// The SHA-256 of a file, worked out on a thread.
+pub fn fingerprint(path: PathBuf, ctx: egui::Context) -> Receiver<io::Result<String>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(sha256(&path));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn sha256(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 256 * 1024];
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// The size of each folder, one answer at a time.
 pub fn weigh_all(folders: Vec<PathBuf>, ctx: egui::Context) -> Receiver<(PathBuf, u64)> {
     let (tx, rx) = channel();
@@ -110,4 +136,15 @@ pub fn subfolders(dir: &Path) -> Vec<PathBuf> {
     found.retain(|e| e.dir && !e.hidden);
     found.sort_by(|a, b| crate::fs::natural(&a.key, &b.key));
     found.into_iter().map(|e| dir.join(e.name)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fingerprint_of_a_known_text() {
+        let f = std::env::temp_dir().join(format!("racko-test-sha-{}", std::process::id()));
+        std::fs::write(&f, "abc").unwrap();
+        assert_eq!(super::sha256(&f).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        std::fs::remove_file(f).unwrap();
+    }
 }

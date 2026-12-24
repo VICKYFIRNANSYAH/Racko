@@ -8,7 +8,11 @@ By **Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIR
 ## Features
 
 - Tabs in the title bar, favorites and drives in a sidebar, a clickable path bar
-- List and thumbnail views, a preview pane, sortable columns
+- List and thumbnail views, a preview pane, split view, a folder tree, sortable columns
+- Favorites, pinned tabs, folder sizes on request, green names for files changed lately
+- A file can be looked up on VirusTotal by its SHA-256: only that fingerprint leaves the machine
+- On Windows: Explorer's right-click menu, a tray icon and OneDrive status
+- Can start when you sign in
 - Copy, cut and paste (also with other programs), drag and drop, undo
 - Never overwrites: a taken name becomes "name (2)". Delete goes to the Recycle Bin or Trash
 - Copies keep their dates; big copies show progress and can be paused or cancelled
@@ -17,8 +21,8 @@ By **Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIR
 - Search in subfolders or on every drive, with patterns such as `*.pdf;*.jpg`
 - A disk usage map, and a developer cleaner that finds `target`, `node_modules` and
   `__pycache__` folders that can be rebuilt
-- Six themes, window transparency, seven languages: English, Indonesian, Malay, Spanish,
-  French, German and Portuguese
+- Six themes, window transparency, eight languages: English, Indonesian, Malay, Spanish,
+  French, German, Portuguese and Polish
 
 ## Keyboard
 
@@ -32,7 +36,7 @@ By **Muhammad Vicky Firnansyah** ([@VICKYFIRNANSYAH](https://github.com/VICKYFIR
 | Ctrl+Z, Ctrl+A | undo, select all |
 | F2, Delete | rename, move to the Recycle Bin or Trash |
 | Ctrl+Shift+N | new folder |
-| Ctrl+H, Alt+P | hidden files, preview pane |
+| Ctrl+H, Alt+P, F3 | hidden files, preview pane, split view |
 | Ctrl with +, -, 0 | zoom |
 | F5, Esc | refresh, leave the search, map or selection |
 

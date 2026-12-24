@@ -152,6 +152,10 @@ pub enum Act {
     /// open or close a folder of the tree in the sidebar
     Expand(PathBuf),
     OpenBin,
+    /// look the file up on virustotal.com by its fingerprint
+    VirusTotal(PathBuf),
+    /// Explorer's own menu (Windows)
+    ShellMenu,
     FolderSizes,
     /// every drive instead of the folder's subfolders
     Search(bool),
@@ -185,6 +189,14 @@ pub struct App {
     pub sizes: HashMap<PathBuf, u64>,
     sizes_in: Option<Receiver<(PathBuf, u64)>>,
     pub at_login: bool,
+    hashing: Option<Receiver<std::io::Result<String>>>,
+    #[cfg(windows)]
+    window: Option<crate::win::Window>,
+    #[cfg(windows)]
+    tray: Option<crate::win::Tray>,
+    /// set by "Quit" in the tray: the window then really closes
+    #[cfg(windows)]
+    quit: Arc<AtomicBool>,
     /// the disk map on screen instead of the list
     pub map: Option<treemap::Map>,
     /// where the running extraction puts things, in case it has to be tried with a password
@@ -241,6 +253,7 @@ impl App {
         let mut config = if args.screenshot.is_some() { Config::default() } else { saved.clone() };
         config.lang = args.lang.unwrap_or(config.lang);
         config.theme = args.theme.unwrap_or(config.theme);
+        config.split |= args.split;
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let mut tabs: Vec<Tab> = config.tabs.iter().filter(|p| p.is_dir()).cloned().map(Tab::new).collect();
         let mut active = config.active.min(tabs.len().saturating_sub(1));
@@ -285,6 +298,19 @@ impl App {
             sizes: HashMap::new(),
             sizes_in: None,
             at_login: extras::starts_at_login(),
+            hashing: None,
+            #[cfg(windows)]
+            window: {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match cc.window_handle().map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(h)) => Some(crate::win::Window(h.hwnd.get())),
+                    _ => None,
+                }
+            },
+            #[cfg(windows)]
+            tray: None,
+            #[cfg(windows)]
+            quit: Arc::default(),
             map: None,
             unpacking: None,
             dragging: Vec::new(),
@@ -318,6 +344,29 @@ impl App {
         let other = (self.active + 1) % self.tabs.len();
         self.split = Some(other);
         self.load(other, ctx);
+    }
+
+    /// Puts the tray icon up or takes it down, and turns closing into hiding while it is up.
+    #[cfg(windows)]
+    fn keep_in_tray(&mut self, ctx: &egui::Context) {
+        let Some(window) = self.window else { return };
+        if !self.config.tray {
+            self.tray = None;
+            return;
+        }
+        if self.tray.is_none() {
+            match crate::win::tray(window, self.quit.clone(), ctx.clone(), self.text(T::Open), self.text(T::Quit)) {
+                Ok(tray) => self.tray = Some(tray),
+                Err(e) => {
+                    self.message = Some(e);
+                    self.config.tray = false;
+                }
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && self.tray.is_some() && !self.quit.load(Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            window.hide();
+        }
     }
 
     /// Reads again what is on screen.
@@ -411,6 +460,14 @@ impl App {
         for (folder, inside) in self.tree_in.1.try_iter() {
             if let Some(slot) = self.tree.get_mut(&folder) {
                 *slot = Some(inside);
+            }
+        }
+        if let Some(result) = self.hashing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.hashing = None;
+            self.message = None;
+            match result {
+                Ok(hash) => self.open(format!("https://www.virustotal.com/gui/file/{hash}").into()),
+                Err(e) => self.message = Some(e.to_string()),
             }
         }
         if let Some(rx) = &self.sizes_in {
@@ -750,6 +807,20 @@ impl App {
                     });
                 }
             }
+            Act::VirusTotal(path) => {
+                self.message = Some(self.text(T::Working).to_string());
+                self.hashing = Some(extras::fingerprint(path, ctx.clone()));
+            }
+            Act::ShellMenu => {
+                #[cfg(windows)]
+                if let Some(window) = self.window {
+                    let paths = self.selected_paths();
+                    if let Err(e) = crate::win::shell_menu(window, &paths) {
+                        self.message = Some(e.message());
+                    }
+                    self.reload(ctx);
+                }
+            }
             Act::OpenBin => {
                 if let Err(e) = extras::open_bin() {
                     self.message = Some(e.to_string());
@@ -958,6 +1029,8 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive(ctx);
+        #[cfg(windows)]
+        self.keep_in_tray(ctx);
         self.media.receive(ctx);
         // Ctrl with + - 0 is egui's own zoom
         self.config.zoom = (ctx.zoom_factor() * 100.0).round() as u16;

@@ -28,11 +28,13 @@ pub struct Config {
     /// the first tabs that are pinned
     pub pinned: usize,
     pub split: bool,
+    /// closing the window keeps Racko in the tray (Windows)
+    pub tray: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { lang: Lang::En, theme: 1, transparency: 0, hidden: false, sort: SortBy::Name, ascending: true, tabs: Vec::new(), active: 0, grid: false, preview: false, columns: [90, 100, 140], zoom: 100, favorites: Vec::new(), pinned: 0, split: false }
+        Config { lang: Lang::En, theme: 1, transparency: 0, hidden: false, sort: SortBy::Name, ascending: true, tabs: Vec::new(), active: 0, grid: false, preview: false, columns: [90, 100, 140], zoom: 100, favorites: Vec::new(), pinned: 0, split: false, tray: false }
     }
 }
 
@@ -51,6 +53,7 @@ impl Config {
                 "fav" => c.favorites.push(PathBuf::from(value)),
                 "pinned" => c.pinned = value.parse().unwrap_or(0),
                 "split" => c.split = value == "1",
+                "tray" => c.tray = value == "1",
                 "active" => c.active = value.parse().unwrap_or(0),
                 "grid" => c.grid = value == "1",
                 "preview" => c.preview = value == "1",
@@ -74,6 +77,7 @@ impl Config {
         let [a, b, d] = self.columns;
         s.push_str(&format!("grid={}\npreview={}\ncolumns={a},{b},{d}\nzoom={}\n", self.grid as u8, self.preview as u8, self.zoom));
         s.push_str(&format!("pinned={}\nsplit={}\n", self.pinned, self.split as u8));
+        s.push_str(&format!("tray={}\n", self.tray as u8));
         for f in &self.favorites {
             s.push_str(&format!("fav={}\n", f.display()));
         }
@@ -107,7 +111,7 @@ mod tests {
 
     #[test]
     fn what_is_written_is_read_back() {
-        let c = Config { lang: Lang::Id, theme: 3, transparency: 20, hidden: true, sort: SortBy::Size, ascending: false, tabs: vec!["a b".into(), "c=d".into()], active: 1, grid: true, preview: true, columns: [60, 70, 200], zoom: 125, favorites: vec!["f".into()], pinned: 1, split: true };
+        let c = Config { lang: Lang::Id, theme: 3, transparency: 20, hidden: true, sort: SortBy::Size, ascending: false, tabs: vec!["a b".into(), "c=d".into()], active: 1, grid: true, preview: true, columns: [60, 70, 200], zoom: 125, favorites: vec!["f".into()], pinned: 1, split: true, tray: true };
         assert_eq!(Config::parse(&c.write()), c);
         assert_eq!(Config::parse("theme=99\nlang=xx\ntransparency=200"), Config { transparency: 60, ..Config::default() });
     }

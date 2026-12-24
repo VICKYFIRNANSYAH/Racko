@@ -27,6 +27,15 @@ unrar = { package = "unrar-ng", version = "=0.7.7" }
 # drives and their free space
 sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
 
+# fingerprint of a file for the VirusTotal lookup
+sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+# Explorer's right-click menu and the icon in the tray
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+tray-icon = "0.29"
+raw-window-handle = "0.6"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
