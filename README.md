@@ -181,8 +181,10 @@ has not been tried by hand there yet.
 
 ## Contributing
 
-Ideas, bug reports and pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). What
-changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+Questions and ideas go to [Discussions](https://github.com/VICKYFIRNANSYAH/Racko/discussions). Bug reports and pull requests are
+welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Report security problems privately, as [SECURITY.md](SECURITY.md) says. What changed in each
+version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Author
 
