@@ -115,7 +115,8 @@ choose **Open Anyway**.
 - Six themes, window transparency and zoom
 - Eight languages: English, Indonesian, Malay, Spanish, French, German, Portuguese and Polish
 - Can start when you sign in
-- On Windows: Explorer's right-click menu, a tray icon and OneDrive status
+- On Windows: Explorer's right-click menu, a tray icon, OneDrive status, and phones and cameras
+  connected by USB (set the phone to file transfer and unlock it)
 
 ## Keyboard
 

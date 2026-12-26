@@ -9,6 +9,7 @@ mod archive;
 mod clean;
 mod config;
 mod copy;
+mod device;
 mod extras;
 mod fs;
 mod history;

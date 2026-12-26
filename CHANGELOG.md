@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 - 2026-12-26
+
+### Added
+
+- Phones and cameras connected by USB show under Locations on Windows. Their folders open like
+  any other, files are copied off them and onto them, and nothing on them is deleted or renamed
+- The copyright line in Settings follows the current year
+
+### Fixed
+
+- A phone that File Explorer showed did not appear in Racko
+- A drive plugged in while Racko had focus only showed after switching away or pressing F5
+
 ## 0.3.0 - 2026-12-25
 
 ### Added

@@ -63,6 +63,9 @@ impl Progress {
 
 /// How many bytes are in the files at and under `path`. Links count for nothing.
 pub fn bytes_in(path: &Path, progress: &Progress) -> u64 {
+    if crate::device::is(path) {
+        return crate::device::size(path, progress);
+    }
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         // inside an archive
         return crate::archive::split(path).map_or(0, |(file, inner)| crate::archive::size(&file, &inner));
@@ -302,10 +305,13 @@ pub fn run(job: Job, progress: &Progress) -> Report {
 
 /// A file inside an archive as a real file in a temporary folder of its own.
 fn take_out(path: &Path, progress: &Progress) -> io::Result<Option<PathBuf>> {
-    let (file, inner) = crate::archive::split(path).ok_or_else(|| io::Error::other("not in an archive"))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join("racko-open").join(stamp.to_string());
     std::fs::create_dir_all(&dir)?;
+    if crate::device::is(path) {
+        return crate::device::download(path, &dir, progress).map(Some);
+    }
+    let (file, inner) = crate::archive::split(path).ok_or_else(|| io::Error::other("not in an archive"))?;
     Ok(crate::archive::extract(&file, &inner, &dir, "", progress)?.pop())
 }
 
@@ -334,6 +340,14 @@ fn transfer(sources: &[PathBuf], into: &Path, moving: bool, progress: &Progress,
 /// (new place, whether it was unpacked); `None` when there was nothing to do.
 fn transfer_one(src: &Path, into: &Path, moving: bool, progress: &Progress) -> io::Result<Option<(PathBuf, bool)>> {
     let name = src.file_name().ok_or_else(|| io::Error::other("a drive cannot be copied"))?;
+    // onto or off a phone: always a copy, the source stays where it is
+    if crate::device::is(into) {
+        progress.working_on(src);
+        return crate::device::upload(src, into).map(|()| None);
+    }
+    if crate::device::is(src) {
+        return crate::device::download(src, into, progress).map(|to| Some((to, true)));
+    }
     // out of an archive: that is unpacking, and the archive stays as it is
     if std::fs::symlink_metadata(src).is_err() {
         if let Some((file, inner)) = crate::archive::split(src) {

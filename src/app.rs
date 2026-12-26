@@ -3,6 +3,7 @@
 
 //! The window's state and what can be done to it. Drawing is in `ui`.
 
+use crate::device;
 use crate::config::Config;
 use crate::fs::{self, Entry};
 use crate::i18n::T;
@@ -250,6 +251,7 @@ pub struct App {
     pub active: usize,
     pub drives: Vec<Drive>,
     drives_in: Option<Receiver<Vec<Drive>>>,
+    drives_read: Instant,
     pub places: Vec<(T, crate::icons::Icon, PathBuf)>,
     pub clip: Option<Clip>,
     pub jobs: Vec<Working>,
@@ -308,6 +310,8 @@ pub struct App {
     keep_settings: bool,
 }
 
+const DRIVES_EVERY: Duration = Duration::from_secs(3);
+
 fn drives(ctx: egui::Context) -> Receiver<Vec<Drive>> {
     let (tx, rx) = channel();
     // on a thread: a sleeping or network drive can take seconds to answer
@@ -329,6 +333,8 @@ fn drives(ctx: egui::Context) -> Receiver<Vec<Drive>> {
             .collect();
         out.sort_by(|a, b| a.mount.cmp(&b.mount));
         out.dedup_by(|a, b| a.mount == b.mount);
+        // phones and cameras: no drive letter, and no telling how full they are
+        out.extend(crate::device::names().into_iter().map(|name| Drive { mount: Path::new(crate::device::ROOT).join(&name), label: name, free: 0, total: 0 }));
         let _ = tx.send(out);
         ctx.request_repaint();
     });
@@ -388,6 +394,7 @@ impl App {
             active,
             drives: Vec::new(),
             drives_in: Some(drives(ctx.clone())),
+            drives_read: Instant::now(),
             places,
             clip: None,
             jobs: Vec::new(),
@@ -735,8 +742,12 @@ impl App {
         t.view.iter().map(|&i| &t.entries[i].name).filter(|n| t.selected.contains(*n)).map(|n| t.path.join(n)).collect()
     }
 
-    /// Inside an archive nothing can be changed; says so and returns true.
+    /// Inside an archive or on a phone nothing can be changed; says so and returns true.
     fn read_only(&mut self) -> bool {
+        if device::is(&self.tab().path) {
+            self.message = Some(self.text(T::DeviceReadOnly).to_string());
+            return true;
+        }
         let inside = !self.tab().path.is_dir() && archive::split(&self.tab().path).is_some();
         if inside {
             self.message = Some(self.text(T::ArchiveReadOnly).to_string());
@@ -839,7 +850,8 @@ impl App {
                 }
             }
             Act::Up => {
-                if let Some(p) = self.tab().path.parent().map(Path::to_path_buf) {
+                let above = self.tab().path.parent().filter(|p| !p.as_os_str().is_empty() && p.as_os_str() != device::ROOT);
+                if let Some(p) = above.map(Path::to_path_buf) {
                     self.go(p, ctx);
                 }
             }
@@ -893,7 +905,7 @@ impl App {
                     }
                     if path.exists() {
                         self.open(path);
-                    } else if archive::split(&path).is_some() {
+                    } else if device::is(&path) || archive::split(&path).is_some() {
                         // inside an archive the file has to come out first
                         self.start_job(ops::Job::TakeOut(vec![path], ops::After::Open), ctx);
                     }
@@ -902,7 +914,7 @@ impl App {
             Act::Click(row, mods) => self.click(row, mods),
             Act::Cut | Act::Copy => {
                 let paths = self.selected_paths();
-                let inside = !self.tab().path.is_dir() && archive::split(&self.tab().path).is_some();
+                let inside = device::is(&self.tab().path) || (!self.tab().path.is_dir() && archive::split(&self.tab().path).is_some());
                 if paths.is_empty() {
                 } else if !inside {
                     self.set_clipboard(paths, matches!(act, Act::Cut));
@@ -912,7 +924,7 @@ impl App {
                 }
             }
             Act::Paste => {
-                if !self.read_only() {
+                if device::is(&self.tab().path) || !self.read_only() {
                     let into = self.tab().path.clone();
                     // what is on the system clipboard wins: another program may have copied since
                     let paths = clipboard_files();
@@ -1034,7 +1046,7 @@ impl App {
                 self.sizes_in = Some(extras::weigh_all(folders, ctx.clone()));
             }
             Act::Search(everywhere) => {
-                let drives: Vec<PathBuf> = self.drives.iter().map(|d| d.mount.clone()).collect();
+                let drives: Vec<PathBuf> = self.drives.iter().filter(|d| !device::is(&d.mount)).map(|d| d.mount.clone()).collect();
                 let t = self.tab_mut();
                 if !t.search.trim().is_empty() {
                     let roots = if everywhere { drives } else { vec![t.path.clone()] };
@@ -1261,6 +1273,14 @@ impl App {
         self.config.zoom = (ctx.zoom_factor() * 100.0).round() as u16;
         // other programs may have changed the folder while the window was away
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        // a phone or a stick plugged in shows up without being asked for
+        if focused && !cfg!(test) {
+            if self.drives_in.is_none() && self.drives_read.elapsed() >= DRIVES_EVERY {
+                self.drives_read = Instant::now();
+                self.drives_in = Some(drives(ctx.clone()));
+            }
+            ctx.request_repaint_after(DRIVES_EVERY);
+        }
         if focused && !self.was_focused && self.jobs.is_empty() {
             self.load(self.active, ctx);
         }

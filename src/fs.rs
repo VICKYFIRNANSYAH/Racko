@@ -60,6 +60,9 @@ fn is_hidden(name: &str, _meta: &std::fs::Metadata) -> bool {
 
 /// The folder's entries, unordered. An entry that cannot be read is left out.
 pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
+    if crate::device::is(dir) {
+        return crate::device::list(dir);
+    }
     if !dir.is_dir() {
         if let Some((file, inner)) = crate::archive::split(dir) {
             return crate::archive::list(&file, &inner);

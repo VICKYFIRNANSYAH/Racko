@@ -340,6 +340,8 @@ fn address_bar(app: &mut App, ui: &mut Ui) {
     let path = app.tab().path.clone();
     let mut parts: Vec<PathBuf> = path.ancestors().map(PathBuf::from).collect();
     parts.reverse();
+    // a phone's own name is where its path starts
+    parts.retain(|part| !part.as_os_str().is_empty() && part.as_os_str() != crate::device::ROOT);
     // the home folder stands for everything above it
     let home = dirs::home_dir();
     if let Some(k) = parts.iter().position(|part| Some(part) == home.as_ref()) {
@@ -404,7 +406,7 @@ fn status_bar(app: &mut App, ui: &mut Ui) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let path = &app.tab().path;
-            if let Some(d) = app.drives.iter().filter(|d| path.starts_with(&d.mount)).max_by_key(|d| d.mount.as_os_str().len()) {
+            if let Some(d) = app.drives.iter().filter(|d| d.total > 0 && path.starts_with(&d.mount)).max_by_key(|d| d.mount.as_os_str().len()) {
                 ui.label(RichText::new(format!("{} {}", fs::size(d.free, decimal), app.text(T::Free))).color(p.dim));
             }
         });
@@ -1365,7 +1367,7 @@ fn settings(app: &mut App, ctx: &egui::Context) {
             ui.checkbox(&mut app.config.tray, label);
         }
         ui.separator();
-        ui.label(RichText::new(format!("Racko {} · © 2026 Muhammad Vicky Firnansyah", env!("CARGO_PKG_VERSION"))).size(12.0).color(app.palette.dim));
+        ui.label(RichText::new(format!("Racko {} · © {} Muhammad Vicky Firnansyah", env!("CARGO_PKG_VERSION"), years(chrono::Datelike::year(&chrono::Local::now())))).size(12.0).color(app.palette.dim));
         ui.hyperlink_to("github.com/VICKYFIRNANSYAH/Racko", "https://github.com/VICKYFIRNANSYAH/Racko");
         let (fill, on) = (app.palette.accent, app.palette.on_accent());
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| primary(ui, app.text(T::Close), fill, on).clicked()).inner
@@ -1670,5 +1672,26 @@ fn junk_list(app: &mut App, ui: &mut Ui) {
     }
     if let Some(folder) = go {
         app.acts.push(Act::Go(folder));
+    }
+}
+
+/// From the year Racko was first published up to this one, by the computer's clock.
+fn years(now: i32) -> String {
+    const FIRST: i32 = 2026;
+    if now > FIRST {
+        format!("{FIRST}–{now}")
+    } else {
+        FIRST.to_string()
+    }
+}
+
+#[cfg(test)]
+mod year_tests {
+    #[test]
+    fn the_copyright_years_follow_the_clock() {
+        assert_eq!(super::years(2026), "2026");
+        assert_eq!(super::years(2029), "2026–2029");
+        // a clock set wrong does not turn the range backwards
+        assert_eq!(super::years(1999), "2026");
     }
 }

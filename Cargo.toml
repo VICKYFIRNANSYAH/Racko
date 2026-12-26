@@ -1,6 +1,6 @@
 [package]
 name = "racko"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "GPL-3.0-only"
 authors = ["Muhammad Vicky Firnansyah (VICKYFIRNANSYAH)"]
@@ -31,8 +31,8 @@ sysinfo = { version = "0.40", default-features = false, features = ["disk"] }
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-# Explorer's right-click menu and the icon in the tray
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+# Explorer's right-click menu, the icon in the tray, and phones on USB
+windows = { version = "0.62", features = ["Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 tray-icon = "0.29"
 raw-window-handle = "0.6"
 

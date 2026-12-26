@@ -1053,3 +1053,36 @@ fn the_tools_open_the_disk_map_and_tick_what_the_cleaner_found() {
     w.settle();
     assert!(s.has("app/node_modules"));
 }
+
+/// Needs a phone plugged in, unlocked and set to file transfer: `cargo test phone -- --ignored`.
+/// Only reads from it: opens it from the sidebar and pastes one file into a folder here.
+#[test]
+#[ignore]
+#[cfg(windows)]
+fn a_phone_opens_from_the_sidebar_and_gives_a_copy() {
+    let s = Scratch::new("phone");
+    s.dir("here");
+    let device = crate::device::names().into_iter().next().expect("a phone");
+    let root = Path::new(crate::device::ROOT).join(&device);
+    let storage = crate::device::list(&root).unwrap().first().expect("storage: unlock the phone").name.clone();
+    let file = crate::device::list(&root.join(&storage)).unwrap().into_iter().filter(|e| !e.dir && !e.hidden && e.size > 0).min_by_key(|e| e.size).expect("a file");
+    let mut w = Window::open(&s.0);
+    until(&mut w, "the phone in the sidebar", |w| w.has_text(&device));
+    w.click(&device);
+    until(&mut w, "its storage", |w| w.names().contains(&storage));
+    w.app.acts.push(Act::Go(root.join(&storage)));
+    until(&mut w, "the files", |w| w.names().contains(&file.name));
+    // nothing on it can be removed or renamed
+    w.app.tab_mut().selected.insert(file.name.clone());
+    w.key(Modifiers::NONE, Key::Delete);
+    w.wait(100);
+    assert!(w.app.dialog.is_none() && w.app.message.as_deref() == Some(w.app.text(T::DeviceReadOnly)), "{:?}", w.app.message);
+    w.frame(vec![Event::Copy]);
+    w.frame(Vec::new());
+    w.settle();
+    w.app.acts.push(Act::Go(s.at("here")));
+    w.frame(Vec::new());
+    w.press_paste(COMMAND);
+    w.settle();
+    assert_eq!(fs::metadata(s.at("here").join(&file.name)).map(|m| m.len()).ok(), Some(file.size), "{:?}", w.app.message);
+}
